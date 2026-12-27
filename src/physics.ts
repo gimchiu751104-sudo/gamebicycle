@@ -543,6 +543,20 @@ export function computeHypoxiaFtpFactor(altitudeM: number): number {
   return 1.0 - t * (1.0 - 0.829);
 }
 
+/**
+ * Ambient alpine temperature curve (~0.6°C drop per 100m elevation):
+ * - Base (~450m Puli): ~20.0°C
+ * - 2000m (翠峰): ~10.7°C
+ * - 2756m (鳶峰): ~6.2°C
+ * - 3070m (昆陽): ~4.3°C
+ * - 3275m (武嶺): ~3.0°C (drops ~1.2°C further during rainstorm, clamped >= 2.0°C)
+ */
+export function computeAmbientTempC(altitudeM: number, isRaining = false): number {
+  const baseTemp = 22.7 - Math.max(0, altitudeM) * 0.006;
+  const rainDrop = isRaining ? 1.2 : 0;
+  return Number(Math.max(2.0, baseTemp - rainDrop).toFixed(1));
+}
+
 export function getGearMetrics(
   frontIndex: 0 | 1,
   rearIndex: number,

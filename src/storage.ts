@@ -7,11 +7,24 @@ import {
   LEGACY_ROUTE_ID_MAP,
   PAINT_COLORS,
   PAINT_FINISHES,
+  PAINT_PATTERNS,
   ROUTES,
+  STICKER_CATALOG,
   WHEEL_CATALOG,
   WHEEL_UPGRADES,
 } from './data';
-import type { CharacterId, MedalRecord, PaintColorId, PaintFinishId, SaveData } from './types';
+import type {
+  BikeStickersConfig,
+  CharacterId,
+  MedalRecord,
+  PaintColorId,
+  PaintFinishId,
+  PaintPatternId,
+  SaveData,
+  StickerId,
+  StickerScaleId,
+  StickerSlotId,
+} from './types';
 
 const SAVE_KEY = 'taiwan_cycling_rush_save_v1';
 
@@ -117,6 +130,57 @@ export function hydrateSave(raw: unknown): SaveData {
       ? (obj.paintFinishId as PaintFinishId)
       : DEFAULT_SAVE.paintFinishId;
 
+  const validPatternIds = new Set(PAINT_PATTERNS.map((p) => p.id));
+  const ownedPatternsSet = new Set<PaintPatternId>(DEFAULT_SAVE.ownedPatterns);
+  if (Array.isArray(obj.ownedPatterns)) {
+    for (const p of obj.ownedPatterns) {
+      if (typeof p === 'string' && validPatternIds.has(p as PaintPatternId)) {
+        ownedPatternsSet.add(p as PaintPatternId);
+      }
+    }
+  }
+  const paintPatternId: PaintPatternId =
+    typeof obj.paintPatternId === 'string' && ownedPatternsSet.has(obj.paintPatternId as PaintPatternId)
+      ? (obj.paintPatternId as PaintPatternId)
+      : DEFAULT_SAVE.paintPatternId;
+
+  const validStickerIds = new Set(STICKER_CATALOG.map((s) => s.id));
+  const ownedStickersSet = new Set<Exclude<StickerId, 'none'>>(DEFAULT_SAVE.ownedStickers);
+  if (Array.isArray(obj.ownedStickers)) {
+    for (const s of obj.ownedStickers) {
+      if (typeof s === 'string' && validStickerIds.has(s as Exclude<StickerId, 'none'>)) {
+        ownedStickersSet.add(s as Exclude<StickerId, 'none'>);
+      }
+    }
+  }
+
+  const bikeStickers: BikeStickersConfig = structuredClone(DEFAULT_SAVE.bikeStickers);
+  if (obj.bikeStickers && typeof obj.bikeStickers === 'object') {
+    const rawStickers = obj.bikeStickers as Record<string, unknown>;
+    const validScales = new Set<StickerScaleId>(['sm', 'md', 'lg']);
+    for (const slot of ['top_tube', 'down_tube', 'seat_tube'] as StickerSlotId[]) {
+      const entry = rawStickers[slot];
+      if (entry && typeof entry === 'object') {
+        const e = entry as Record<string, unknown>;
+        const sid =
+          e.stickerId === 'none'
+            ? 'none'
+            : typeof e.stickerId === 'string' && ownedStickersSet.has(e.stickerId as Exclude<StickerId, 'none'>)
+              ? (e.stickerId as StickerId)
+              : bikeStickers[slot].stickerId;
+        const scale: StickerScaleId =
+          typeof e.scale === 'string' && validScales.has(e.scale as StickerScaleId)
+            ? (e.scale as StickerScaleId)
+            : 'md';
+        bikeStickers[slot] = {
+          stickerId: sid,
+          scale,
+          flipX: Boolean(e.flipX),
+        };
+      }
+    }
+  }
+
   const trainingBoosts: Partial<Record<CharacterId, { ftpBonus: number; wPrimeBonusKj: number; sprintBonus: number; sessionsCompleted: number }>> = {};
   if (obj.trainingBoosts && typeof obj.trainingBoosts === 'object') {
     for (const c of CHARACTERS) {
@@ -133,8 +197,55 @@ export function hydrateSave(raw: unknown): SaveData {
     }
   }
 
+  let shuisheSprintLeaderboard = structuredClone(DEFAULT_SAVE.shuisheSprintLeaderboard);
+  if (Array.isArray(obj.shuisheSprintLeaderboard) && obj.shuisheSprintLeaderboard.length > 0) {
+    const parsed: import('./types').SprintLeaderboardEntry[] = [];
+    for (const row of obj.shuisheSprintLeaderboard) {
+      if (row && typeof row === 'object') {
+        const r = row as Record<string, unknown>;
+        const t = Number(r.timeSec);
+        if (!Number.isFinite(t) || t <= 1 || t > 300) continue;
+        parsed.push({
+          id: typeof r.id === 'string' && r.id ? r.id : `sp_${parsed.length}`,
+          name: typeof r.name === 'string' && r.name ? r.name : '騎士',
+          characterId:
+            typeof r.characterId === 'string' && CHARACTERS.some((c) => c.id === r.characterId)
+              ? (r.characterId as CharacterId)
+              : undefined,
+          isPlayer: Boolean(r.isPlayer),
+          timeSec: Number(t.toFixed(2)),
+          peakSpeedKmh: Number.isFinite(Number(r.peakSpeedKmh)) ? Number(Number(r.peakSpeedKmh).toFixed(1)) : 42,
+          avgSpeedKmh: Number.isFinite(Number(r.avgSpeedKmh)) ? Number(Number(r.avgSpeedKmh).toFixed(1)) : 38,
+          recordedAt: Number.isFinite(Number(r.recordedAt)) ? Number(r.recordedAt) : Date.now(),
+        });
+      }
+    }
+    if (parsed.length > 0) {
+      shuisheSprintLeaderboard = parsed.sort((a, b) => a.timeSec - b.timeSec).slice(0, 10);
+    }
+  }
+
+  const rawBestSec = Number(obj.shuisheSprintBestSec);
+  const shuisheSprintBestSec =
+    obj.shuisheSprintBestSec !== null &&
+    obj.shuisheSprintBestSec !== undefined &&
+    Number.isFinite(rawBestSec) &&
+    rawBestSec > 1 &&
+    rawBestSec < 300
+      ? Number(rawBestSec.toFixed(2))
+      : null;
+
+  const discoveredLandmarksSet = new Set<string>();
+  if (Array.isArray(obj.discoveredLandmarks)) {
+    for (const id of obj.discoveredLandmarks) {
+      if (typeof id === 'string' && id.length > 0 && id.length <= 64) {
+        discoveredLandmarksSet.add(id);
+      }
+    }
+  }
+
   return {
-    schemaVersion: 2,
+    schemaVersion: 4,
     coins: clampInt(obj.coins, 0, 9999999, DEFAULT_SAVE.coins),
     frameLevel,
     wheelLevel,
@@ -145,11 +256,19 @@ export function hydrateSave(raw: unknown): SaveData {
     paintColorId,
     paintFinishId,
     ownedFinishes: Array.from(ownedFinishesSet),
+    paintPatternId,
+    ownedPatterns: Array.from(ownedPatternsSet),
+    bikeStickers,
+    ownedStickers: Array.from(ownedStickersSet),
     selectedCharId: validChar,
     selectedRouteId: validRoute,
     medals,
+    shuisheSprintLeaderboard,
+    shuisheSprintBestSec,
+    shuisheSprintBadgeEarned: Boolean(obj.shuisheSprintBadgeEarned),
     muted: Boolean(obj.muted),
     totalRaces: clampInt(obj.totalRaces, 0, 99999, 0),
+    discoveredLandmarks: Array.from(discoveredLandmarksSet),
     trainingBoosts,
   };
 }

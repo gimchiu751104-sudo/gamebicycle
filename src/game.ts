@@ -2,6 +2,7 @@ import { GameAudio } from './audio';
 import {
   BASE_BIKE_WEIGHT_KG,
   BIKE_CATALOG,
+  CHARACTER_BANTER,
   CHARACTERS,
   DEFAULT_SAVE,
   FRAME_UPGRADES,
@@ -10,9 +11,12 @@ import {
   NPC_OVERTAKE_PLAYER_BANTER,
   NPC_TIER_LABELS,
   PAINT_FINISHES,
+  PAINT_PATTERNS,
   PLAYER_BUMP_BANTER,
   PLAYER_OVERTAKE_BANTER,
   PLAYER_PASSED_REACTIONS,
+  SHUISHE_SPRINT_TARGET_SEC,
+  STICKER_CATALOG,
   WHEEL_CATALOG,
   WHEEL_UPGRADES,
   getBikeById,
@@ -28,6 +32,7 @@ import {
   TUNING_CONFIG,
   applySupplyRefuel,
   computeAirDensity,
+  computeAmbientTempC,
   computeHypoxiaFtpFactor,
   computePelotonDrafting,
   createPhysiologyState,
@@ -67,6 +72,8 @@ import type {
   NpcTier,
   PaintColorId,
   PaintFinishId,
+  PaintPatternId,
+  PhotoCheckInFx,
   PickupKind,
   PodiumEntry,
   RaceResult,
@@ -74,13 +81,24 @@ import type {
   RouteDef,
   SaveData,
   SmashedDebris,
+  SprintChallengeSummary,
+  StickerId,
+  StickerScaleId,
+  StickerSlotId,
   TrackSegmentSpan,
   WeatherState,
 } from './types';
 import { GameUI, type GearShiftAction, type HudSnapshot } from './ui';
 
-const PARADE_DURATION_SEC = 4.5;
+const PARADE_DURATION_SEC = 12.0;
 const ULTIMATE_DURATION_SEC = 4.6;
+const PARADE_WAVE_LINES = [
+  '奪冠啦！謝謝全台灣的鄉親！',
+  '這座冠軍獻給熱血的大家！',
+  '老街的掌聲太溫暖啦！！',
+  '花瓣雨好美！一起歡呼吧！',
+  '下次再一起騎遍台灣！！',
+];
 
 const NPC_TIER_COLORS: Record<NpcTier, string> = {
   pro: '#eab308',
@@ -134,6 +152,10 @@ export class TaiwanCyclingGame {
   private stamina = 100; // synced with physiology.staminaGreen for compatibility
   private baseFtpWatts = 255;
   private hypoxiaFactor = 1.0;
+  private ambientTempC = 20.0;
+  private coldIdleSec = 0;
+  private coldStress = 0; // 0..1
+  private coldWarningActive = false;
   private triggeredMilestones = new Set<string>();
   private physiology: PhysiologyState = createPhysiologyState(255, 19500);
   private wasBonking = false;
@@ -165,6 +187,10 @@ export class TaiwanCyclingGame {
   private pickupSparkleColor = '#fde047';
   private smashedDebris: SmashedDebris[] = [];
   private paradeTime = 0;
+  private paradeZ = 0;
+  private paradeWaveTimer = 0;
+  private paradeCheerCooldown = 0;
+  private paradeWaveIndex = 0;
   private podiumTime = 0;
   private podiumAutoPopped = false;
   private podiumPopCount = 0;
@@ -184,8 +210,38 @@ export class TaiwanCyclingGame {
   private playerBubbleTimer = 0;
   private animeCutIn: AnimeCutInState | null = null;
   private cutInCooldown = 0;
+  private photoCheckInFx: PhotoCheckInFx | null = null;
+  private checkedPhotoSpotIds = new Set<string>();
+  private photoCoinsEarnedThisRace = 0;
   private callouts: FloatingCallout[] = [];
   private lastResult: RaceResult | null = null;
+  private shuisheSprint: {
+    phase: 'idle' | 'active' | 'finished';
+    activeLap: number;
+    completedLaps: Set<number>;
+    startTimeSec: number;
+    elapsedSec: number;
+    progressFrac: number;
+    peakSpeedKmh: number;
+    speedSumKmh: number;
+    speedSamples: number;
+    resultTimer: number;
+    lastResult: SprintChallengeSummary | null;
+    bestThisRace: SprintChallengeSummary | null;
+  } = {
+    phase: 'idle',
+    activeLap: 0,
+    completedLaps: new Set<number>(),
+    startTimeSec: 0,
+    elapsedSec: 0,
+    progressFrac: 0,
+    peakSpeedKmh: 0,
+    speedSumKmh: 0,
+    speedSamples: 0,
+    resultTimer: 0,
+    lastResult: null,
+    bestThisRace: null,
+  };
 
   private weather: WeatherState = {
     isRaining: false,
@@ -268,6 +324,7 @@ export class TaiwanCyclingGame {
         this.unlockAudio();
         this.audio.playUiClick();
         this.save.selectedCharId = id;
+        this.audio.playCharacterSelectVoice(id);
         this.road = buildRoadForRoute(this.route, this.save.selectedCharId);
         void persistPlayerSave(this.save);
         this.refreshUi();
@@ -304,8 +361,16 @@ export class TaiwanCyclingGame {
         this.unlockAudio();
         this.audio.previewFreehubRatchet(tier, pitchHz);
       },
+      onGarageClickSfx: (bright = false) => {
+        this.unlockAudio();
+        this.audio.playDerailleurClick(bright);
+      },
       onSelectPaintColor: (colorId: PaintColorId) => this.selectPaintColor(colorId),
       onSelectPaintFinish: (finishId: PaintFinishId) => this.selectOrBuyPaintFinish(finishId),
+      onSelectPaintPattern: (patternId: PaintPatternId) => this.selectOrBuyPaintPattern(patternId),
+      onSelectSticker: (slot: StickerSlotId, stickerId: StickerId) => this.selectOrBuySticker(slot, stickerId),
+      onUpdateStickerTransform: (slot: StickerSlotId, patch: { scale?: StickerScaleId; flipX?: boolean }) =>
+        this.updateStickerTransform(slot, patch),
       onToggleMute: () => {
         this.unlockAudio();
         const muted = this.audio.toggleMute();
@@ -365,6 +430,10 @@ export class TaiwanCyclingGame {
         this.unlockAudio();
         this.inputBuffer.push('ultimate');
         this.triggerUltimate();
+      },
+      onWaveParade: () => {
+        this.unlockAudio();
+        this.waveParade();
       },
       onGoToPodium: () => {
         this.unlockAudio();
@@ -619,6 +688,13 @@ export class TaiwanCyclingGame {
           return;
         }
       }
+      if (down && !e.repeat && this.screen === 'victory') {
+        if (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'KeyC') {
+          e.preventDefault();
+          this.waveParade();
+          return;
+        }
+      }
       if (down && (e.code === 'Enter' || e.code === 'Space')) {
         if (this.screen === 'title' && this.modal === 'none') {
           e.preventDefault();
@@ -628,8 +704,10 @@ export class TaiwanCyclingGame {
         }
         if (this.screen === 'victory') {
           e.preventDefault();
-          this.audio.playUiClick();
-          this.enterPodium();
+          if (this.paradeTime >= 0.4) {
+            this.audio.playUiClick();
+            this.enterPodium();
+          }
           return;
         }
         if (this.screen === 'podium') {
@@ -865,15 +943,17 @@ export class TaiwanCyclingGame {
     if (this.save.ownedBikeIds.includes(bike.id)) {
       this.save.selectedBikeId = bike.id;
       this.save.frameLevel = Math.min(FRAME_UPGRADES.length - 1, bike.tier === 4 ? 5 : bike.tier === 3 ? 4 : bike.tier === 2 ? 2 : 0);
-      this.audio.playUiClick();
+      this.audio.playCarbonSnap();
     } else {
       if (this.save.coins < bike.cost) return;
       this.save.coins -= bike.cost;
       this.save.ownedBikeIds.push(bike.id);
       this.save.selectedBikeId = bike.id;
       this.save.frameLevel = Math.min(FRAME_UPGRADES.length - 1, bike.tier === 4 ? 5 : bike.tier === 3 ? 4 : bike.tier === 2 ? 2 : 0);
+      this.audio.playCarbonSnap();
       this.audio.playUpgrade();
     }
+    this.ui.triggerGarageEquipBounce('frame');
     void persistPlayerSave(this.save);
     this.refreshUi();
   }
@@ -885,6 +965,7 @@ export class TaiwanCyclingGame {
     if (this.save.ownedWheelIds.includes(wheel.id)) {
       this.save.selectedWheelId = wheel.id;
       this.save.wheelLevel = Math.min(WHEEL_UPGRADES.length - 1, wheel.tier === 3 ? 4 : wheel.tier === 2 ? 2 : 0);
+      this.audio.playDerailleurClick(true);
       this.audio.previewFreehubRatchet(wheel.ratchetTier, wheel.ratchetPitchHz);
     } else {
       if (this.save.coins < wheel.cost) return;
@@ -895,6 +976,7 @@ export class TaiwanCyclingGame {
       this.audio.playUpgrade();
       this.audio.previewFreehubRatchet(wheel.ratchetTier, wheel.ratchetPitchHz);
     }
+    this.ui.triggerGarageEquipBounce('wheel');
     void persistPlayerSave(this.save);
     this.refreshUi();
   }
@@ -902,7 +984,8 @@ export class TaiwanCyclingGame {
   private selectPaintColor(colorId: PaintColorId): void {
     this.unlockAudio();
     this.save.paintColorId = colorId;
-    this.audio.playUiClick();
+    this.audio.playPaintSpray();
+    this.ui.triggerGarageEquipBounce('paint');
     void persistPlayerSave(this.save);
     this.refreshUi();
   }
@@ -913,14 +996,79 @@ export class TaiwanCyclingGame {
     if (!finish) return;
     if (this.save.ownedFinishes.includes(finish.id)) {
       this.save.paintFinishId = finish.id;
-      this.audio.playUiClick();
+      this.audio.playPaintSpray();
     } else {
       if (this.save.coins < finish.cost) return;
       this.save.coins -= finish.cost;
       this.save.ownedFinishes.push(finish.id);
       this.save.paintFinishId = finish.id;
+      this.audio.playCarbonSnap();
       this.audio.playUpgrade();
     }
+    this.ui.triggerGarageEquipBounce('paint');
+    void persistPlayerSave(this.save);
+    this.refreshUi();
+  }
+
+  private selectOrBuyPaintPattern(patternId: PaintPatternId): void {
+    this.unlockAudio();
+    const pat = PAINT_PATTERNS.find((p) => p.id === patternId);
+    if (!pat) return;
+    if (this.save.ownedPatterns.includes(pat.id)) {
+      this.save.paintPatternId = pat.id;
+      this.audio.playPaintSpray();
+    } else {
+      if (this.save.coins < pat.cost) return;
+      this.save.coins -= pat.cost;
+      this.save.ownedPatterns.push(pat.id);
+      this.save.paintPatternId = pat.id;
+      this.audio.playPaintSpray();
+      this.audio.playUpgrade();
+    }
+    this.ui.triggerGarageEquipBounce('paint');
+    void persistPlayerSave(this.save);
+    this.refreshUi();
+  }
+
+  private selectOrBuySticker(slot: StickerSlotId, stickerId: StickerId): void {
+    this.unlockAudio();
+    const cur = this.save.bikeStickers[slot] ?? { stickerId: 'none', scale: 'md', flipX: false };
+    if (stickerId === 'none') {
+      this.save.bikeStickers[slot] = { ...cur, stickerId: 'none' };
+      this.audio.playStickerApply(true);
+      this.ui.triggerGarageEquipBounce('sticker');
+      void persistPlayerSave(this.save);
+      this.refreshUi();
+      return;
+    }
+    const def = STICKER_CATALOG.find((s) => s.id === stickerId);
+    if (!def) return;
+    if (this.save.ownedStickers.includes(def.id)) {
+      this.save.bikeStickers[slot] = { ...cur, stickerId: def.id };
+      this.audio.playStickerApply(false);
+    } else {
+      if (this.save.coins < def.cost) return;
+      this.save.coins -= def.cost;
+      this.save.ownedStickers.push(def.id);
+      this.save.bikeStickers[slot] = { ...cur, stickerId: def.id };
+      this.audio.playStickerApply(false);
+      this.audio.playUpgrade();
+    }
+    this.ui.triggerGarageEquipBounce('sticker');
+    void persistPlayerSave(this.save);
+    this.refreshUi();
+  }
+
+  private updateStickerTransform(slot: StickerSlotId, patch: { scale?: StickerScaleId; flipX?: boolean }): void {
+    this.unlockAudio();
+    const cur = this.save.bikeStickers[slot] ?? { stickerId: 'none', scale: 'md', flipX: false };
+    this.save.bikeStickers[slot] = {
+      ...cur,
+      ...(patch.scale !== undefined ? { scale: patch.scale } : {}),
+      ...(patch.flipX !== undefined ? { flipX: patch.flipX } : {}),
+    };
+    this.audio.playStickerApply(false);
+    this.ui.triggerGarageEquipBounce('sticker');
     void persistPlayerSave(this.save);
     this.refreshUi();
   }
@@ -1005,6 +1153,10 @@ export class TaiwanCyclingGame {
     };
     this.sprinting = false;
     this.wasSprinting = false;
+    this.ambientTempC = computeAmbientTempC(this.route.elevationStartM, false);
+    this.coldIdleSec = 0;
+    this.coldStress = 0;
+    this.coldWarningActive = false;
     this.raceTime = 0;
     this.topSpeedKmh = 0;
     this.hitFlashTimer = 0;
@@ -1031,10 +1183,27 @@ export class TaiwanCyclingGame {
     this.cameraRig.reset(0, startFov);
     this.riderVisualRig.reset();
     this.callouts = [];
+    this.shuisheSprint = {
+      phase: 'idle',
+      activeLap: 0,
+      completedLaps: new Set<number>(),
+      startTimeSec: 0,
+      elapsedSec: 0,
+      progressFrac: 0,
+      peakSpeedKmh: 0,
+      speedSumKmh: 0,
+      speedSamples: 0,
+      resultTimer: 0,
+      lastResult: null,
+      bestThisRace: null,
+    };
     this.playerBubble = '出發囉！中部獨行俠向前衝！';
     this.playerBubbleTimer = 2.4;
     this.animeCutIn = null;
     this.cutInCooldown = 0.2;
+    this.photoCheckInFx = null;
+    this.checkedPhotoSpotIds.clear();
+    this.photoCoinsEarnedThisRace = 0;
     this.pickupSparkleTimer = 0;
     const firstSeg = this.route.segments[0];
     const initWindMs = firstSeg ? firstSeg.wind_mps : this.route.windStrength * 3.5;
@@ -1049,7 +1218,9 @@ export class TaiwanCyclingGame {
         ? 0.9
         : this.route.id === 'taipei_kaohsiung_360' || this.route.id === 'four_extremes_620'
           ? 0.06
-          : 0.28,
+          : this.route.id === 'sun_moon_lake'
+            ? 0.12
+            : 0.28,
       headlightOn: this.route.isNight,
       phaseLabel: firstSeg ? `段1・${firstSeg.label}` : '',
       stormBannerShown: false,
@@ -1254,18 +1425,38 @@ export class TaiwanCyclingGame {
 
     if (this.screen === 'paused') return;
 
-    // Victory Celebration Parade: slow joyous cruise through cheering town, then transition to Podium!
+    // Victory Celebration Parade: slow joyous cruise through quaint Taiwanese town square, then transition to Podium!
     if (this.screen === 'victory') {
       this.paradeTime += dt;
-      const paradeSpeed = 1650;
-      this.playerZ = (this.playerZ + paradeSpeed * dt) % Math.max(1000, this.road.trackLength - 4000);
-      this.playerX += (0 - this.playerX) * Math.min(1, dt * 3);
+      const paradeSpeed = 1280; // leisurely ~14 km/h celebratory cruise
+      const paradeLen = Math.max(4000, this.renderer.getParadeTrackLength());
+      this.paradeZ = (this.paradeZ + paradeSpeed * dt) % paradeLen;
+      this.renderer.stepParade(dt, this.paradeZ);
+
+      // Gentle player steering to cruise closer to cheering left/right fans, auto-centering when idle
+      const input = this.getEffectiveInput();
+      const steerDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      if (steerDir !== 0) {
+        this.playerX = Math.max(-0.55, Math.min(0.55, this.playerX + steerDir * dt * 0.72));
+      } else {
+        this.playerX += (0 - this.playerX) * Math.min(1, dt * 1.8);
+      }
       this.cameraPitch += (0 - this.cameraPitch) * Math.min(1, dt * 3);
-      this.cadencePhase += dt * 5;
+      this.cadencePhase += dt * 4.6;
+
+      if (this.paradeWaveTimer > 0) {
+        this.paradeWaveTimer = Math.max(0, this.paradeWaveTimer - dt);
+      }
+      this.paradeCheerCooldown -= dt;
+      if (this.paradeCheerCooldown <= 0) {
+        this.paradeCheerCooldown = 3.2;
+        this.audio.playParadeCheerBurst(false);
+      }
+
       this.riderVisualRig.step({
         dt,
-        steerAngularVel: 0,
-        powerWatts: 120,
+        steerAngularVel: steerDir * 0.35,
+        powerWatts: 110,
         ftpWatts: 270,
         isDrafting: false,
         coasting: false,
@@ -1276,10 +1467,10 @@ export class TaiwanCyclingGame {
       this.cameraRig.step({
         dt,
         playerX: this.playerX,
-        steerAngularVel: 0,
+        steerAngularVel: steerDir * 0.25,
         roadCurve: 0,
         roadGrade: 0,
-        speedKmh: 16,
+        speedKmh: 14,
         standingBlend: 0,
         sprinting: false,
         boostActive: false,
@@ -1291,6 +1482,7 @@ export class TaiwanCyclingGame {
         isPlaying: false,
         isParade: true,
       });
+      this.ui.updateParadeProgress(this.paradeTime / PARADE_DURATION_SEC);
       if (this.paradeTime >= PARADE_DURATION_SEC) {
         this.enterPodium();
       }
@@ -1374,12 +1566,45 @@ export class TaiwanCyclingGame {
     const effectiveFtpWatts = Math.round(profile.baseFtpWatts * this.hypoxiaFactor);
     this.physiology.ftpWatts = effectiveFtpWatts;
 
+    // Ambient temperature (~20°C at 450m base -> ~3°C at 3275m Wuling summit) & Wuling elevation sign milestones
+    this.ambientTempC = computeAmbientTempC(altitudeM, this.weather.isRaining);
+    if (this.route.sceneryStyle === 'wuling') {
+      if (altitudeM >= 1500 && !this.triggeredMilestones.has('wuling_elev_1500')) {
+        this.triggeredMilestones.add('wuling_elev_1500');
+        this.addCallout('🪧 標高 1500m・進入台灣鐵杉林帶！', '#86efac', 0.5, 0.44);
+      }
+      if (altitudeM >= 2000 && !this.triggeredMilestones.has('wuling_elev_2000')) {
+        this.triggeredMilestones.add('wuling_elev_2000');
+        this.addCallout(`☁️ 標高 2000m 翠峰！高山雲海湧現・${this.ambientTempC.toFixed(1)}°C`, '#bae6fd', 0.5, 0.44);
+      }
+      if (altitudeM >= 2756 && !this.triggeredMilestones.has('wuling_elev_2756')) {
+        this.triggeredMilestones.add('wuling_elev_2756');
+        this.addCallout('🏔️ 標高 2756m 鳶峰！玉山箭竹草原＆高山杜鵑', '#f9a8d4', 0.5, 0.44);
+      }
+      if (altitudeM >= 3070 && !this.triggeredMilestones.has('wuling_elev_3070')) {
+        this.triggeredMilestones.add('wuling_elev_3070');
+        this.addCallout(`❄️ 標高 3070m 昆陽！${this.ambientTempC.toFixed(1)}°C 低溫極限・衝向 3275m！`, '#7dd3fc', 0.5, 0.44);
+      }
+    }
+
     // Segment-driven Wind (wind_mps), Stamina Modifiers, Dynamic Day/Night, Headlights & 32 Segment Events
     let phaseStaminaMult = 1.0;
     let segmentUltChargeMult = 1.0;
     let windMs = activeSpec ? activeSpec.wind_mps : this.route.windStrength * 3.5;
     let targetNight = this.route.isNight ? 1 : 0;
     let targetTimeOfDay = this.route.isNight ? 0.9 : 0.34;
+    if (this.route.sceneryStyle === 'sun_moon_lake') {
+      // Iconic Sun Moon Lake light progression per lap:
+      // 0.00-0.25 Morning Mist (0.11 -> 0.24) -> 0.25-0.65 Sunny Noon (0.24 -> 0.48) -> 0.65-1.00 Golden Sunset (0.48 -> 0.72)
+      const lapPct = this.road.lapLength > 0 ? (this.playerZ % this.road.lapLength) / this.road.lapLength : progress;
+      if (lapPct < 0.25) {
+        targetTimeOfDay = 0.11 + (lapPct / 0.25) * 0.14;
+      } else if (lapPct < 0.65) {
+        targetTimeOfDay = 0.25 + ((lapPct - 0.25) / 0.4) * 0.23;
+      } else {
+        targetTimeOfDay = 0.48 + ((lapPct - 0.65) / 0.35) * 0.24;
+      }
+    }
     let forceRain = false;
     let windForceTarget = 0;
     let phaseLabel = activeSpec
@@ -1740,12 +1965,49 @@ export class TaiwanCyclingGame {
     const speedKmh = this.telemetry.speedKmh;
     if (speedKmh > this.topSpeedKmh) this.topSpeedKmh = speedKmh;
 
+    // Low-Temperature Limit (低溫極限) mechanic at high altitude / low ambient temperature (<= 10°C):
+    // Stopping pedaling too long or running low on energy chills the body and slightly increases stamina drain,
+    // while steady cadence (>= 75 RPM) warms the rider back up; climbing specialists (climb >= 90, e.g. 困困哥) resist cold better!
+    let coldStaminaMult = 1.0;
+    if (this.ambientTempC <= 10.0) {
+      const coldSeverity = Math.max(0, Math.min(1, (10.5 - this.ambientTempC) / 7.8));
+      const climberColdResist = char.stats.climb >= 90 ? 0.55 : 1.0;
+      if (this.coasting && !ultActive) {
+        this.coldIdleSec += dt;
+      } else {
+        this.coldIdleSec = Math.max(0, this.coldIdleSec - dt * 1.6);
+      }
+      const isChilling =
+        !ultActive &&
+        (this.coldIdleSec > 1.2 || this.physiology.staminaGreen < 45 || this.telemetry.cadenceRpm < 60);
+      if (isChilling) {
+        this.coldStress = Math.min(1, this.coldStress + dt * 0.42 * coldSeverity * climberColdResist);
+      } else if (!this.coasting && this.telemetry.cadenceRpm >= 75) {
+        this.coldStress = Math.max(0, this.coldStress - dt * 0.65);
+      } else {
+        this.coldStress = Math.max(0, this.coldStress - dt * 0.2);
+      }
+      const prevColdWarn = this.coldWarningActive;
+      this.coldWarningActive = !ultActive && this.coldStress > 0.25;
+      if (this.coldWarningActive) {
+        coldStaminaMult = 1 + this.coldStress * 0.22 * climberColdResist;
+        if (!prevColdWarn && !this.triggeredMilestones.has('cold_warn_tip')) {
+          this.triggeredMilestones.add('cold_warn_tip');
+          this.addCallout('🥶 低溫失溫警戒！保持穩定迴轉保暖！', '#7dd3fc', 0.5, 0.48);
+        }
+      }
+    } else {
+      this.coldIdleSec = 0;
+      this.coldStress = Math.max(0, this.coldStress - dt * 0.8);
+      this.coldWarningActive = false;
+    }
+
     // Step Three-Layer Physiology (Green Stamina / Bonking, Yellow Resistance + Blue Ceiling, Red Skiba W')
     stepPhysiology(this.physiology, {
       dt,
       powerWatts: this.telemetry.powerWatts,
       fatigueMultiplier: this.telemetry.fatigueMultiplier,
-      staminaEfficiency: drainReduce * phaseStaminaMult,
+      staminaEfficiency: drainReduce * phaseStaminaMult * coldStaminaMult,
       supertuckActive: this.supertuckActive,
       ultimateActive: ultActive,
       ultimateGreenRegenPerSec: ult.greenRegenPerSec,
@@ -2091,11 +2353,12 @@ export class TaiwanCyclingGame {
           }
         }
         if (!this.playerBubble && Math.random() < 0.8) {
-          const line = PLAYER_OVERTAKE_BANTER[Math.floor(Math.random() * PLAYER_OVERTAKE_BANTER.length)];
+          const charPool = CHARACTER_BANTER[char.id]?.overtake ?? PLAYER_OVERTAKE_BANTER;
+          const line = charPool[Math.floor(Math.random() * charPool.length)];
           this.playerBubble = line.text;
           this.playerBubbleExpr = line.expr;
           this.playerBubbleTimer = 2.0;
-          this.audio.playBanterVoice('overtake', char.id);
+          this.audio.playBanterVoice('overtake', char.id, line.text);
         }
         if (npc.banterCooldown <= 1 && Math.random() < 0.5) {
           const react = NPC_OVERTAKEN_REACTIONS[Math.floor(Math.random() * NPC_OVERTAKEN_REACTIONS.length)];
@@ -2109,16 +2372,17 @@ export class TaiwanCyclingGame {
       // 2. NPC overtakes Player!
       if (!npc.wasAheadOfPlayer && npc.z > this.playerZ + 110) {
         npc.wasAheadOfPlayer = true;
+        const passedPool = CHARACTER_BANTER[char.id]?.passed ?? PLAYER_PASSED_REACTIONS;
+        const react = passedPool[Math.floor(Math.random() * passedPool.length)];
         if (npc.banterCooldown <= 0 && Math.random() < 0.85) {
           const line = NPC_OVERTAKE_PLAYER_BANTER[Math.floor(Math.random() * NPC_OVERTAKE_PLAYER_BANTER.length)];
           npc.bubbleText = line.text;
           npc.bubbleExpr = line.expr;
           npc.bubbleTimer = 2.3;
           npc.banterCooldown = 6.5;
-          this.audio.playBanterVoice('passed', char.id);
+          this.audio.playBanterVoice('passed', char.id, react.text);
         }
         if (!this.playerBubble && Math.random() < 0.45) {
-          const react = PLAYER_PASSED_REACTIONS[Math.floor(Math.random() * PLAYER_PASSED_REACTIONS.length)];
           this.playerBubble = react.text;
           this.playerBubbleExpr = react.expr;
           this.playerBubbleTimer = 1.8;
@@ -2127,9 +2391,10 @@ export class TaiwanCyclingGame {
 
       // Side-by-side collision bump (Ultimate Skill brushes rivals aside cleanly without slowdown!)
       if (Math.abs(relZ) < 150 && Math.abs(npc.offsetX - this.playerX) < 0.28) {
-        this.audio.playBanterVoice('bump', char.id);
+        const bumpPool = CHARACTER_BANTER[char.id]?.bump ?? PLAYER_BUMP_BANTER;
+        const bumpLine = bumpPool[Math.floor(Math.random() * bumpPool.length)];
+        this.audio.playBanterVoice('bump', char.id, bumpLine.text);
         if (!this.playerBubble) {
-          const bumpLine = PLAYER_BUMP_BANTER[Math.floor(Math.random() * PLAYER_BUMP_BANTER.length)];
           this.playerBubble = bumpLine.text;
           this.playerBubbleExpr = bumpLine.expr;
           this.playerBubbleTimer = 1.8;
@@ -2152,6 +2417,63 @@ export class TaiwanCyclingGame {
       this.callouts[i].y -= dt * 0.12;
       if (this.callouts[i].life <= 0) {
         this.callouts.splice(i, 1);
+      }
+    }
+
+    // Update photo check-in shutter & toast FX
+    if (this.photoCheckInFx) {
+      this.photoCheckInFx.timer = Math.max(0, this.photoCheckInFx.timer - dt);
+      if (this.photoCheckInFx.timer <= 0) {
+        this.photoCheckInFx = null;
+      }
+    }
+
+    // Non-intrusive Taiwanese roadside photo landmark check-in (拍照打卡)
+    if (this.road.photoSpots.length > 0) {
+      for (const spot of this.road.photoSpots) {
+        if (spot.checkedIn) continue;
+        if (this.playerZ >= spot.z - 220) {
+          spot.checkedIn = true;
+          this.checkedPhotoSpotIds.add(spot.id);
+          this.save.coins += spot.coinReward;
+          this.photoCoinsEarnedThisRace += spot.coinReward;
+          // Cheerful morale & stamina boost without interrupting 60Hz riding flow
+          this.physiology.staminaGreen = Math.min(
+            this.physiology.fatigueCeiling,
+            this.physiology.staminaGreen + 10,
+          );
+          this.physiology.wPrimeJ = Math.min(
+            this.physiology.wPrimeMaxJ,
+            this.physiology.wPrimeJ + this.physiology.wPrimeMaxJ * 0.15,
+          );
+          this.ultimateGauge = Math.min(100, this.ultimateGauge + 8);
+          this.pickupSparkleTimer = 0.85;
+          this.pickupSparkleColor = '#38bdf8';
+
+          const isNewDiscovery = !this.save.discoveredLandmarks.includes(spot.id);
+          if (isNewDiscovery) {
+            this.save.discoveredLandmarks.push(spot.id);
+          }
+          void persistPlayerSave(this.save);
+
+          this.photoCheckInFx = {
+            spotId: spot.id,
+            name: spot.name,
+            subLabel: spot.subLabel,
+            coinReward: spot.coinReward,
+            isNewDiscovery,
+            side: spot.side,
+            timer: 2.35,
+            maxTimer: 2.35,
+          };
+          this.audio.playPhotoCheckIn();
+          this.addCallout(
+            `📸 打卡 +🪙${spot.coinReward}  +體力`,
+            '#38bdf8',
+            spot.side > 0 ? 0.62 : 0.38,
+            0.46,
+          );
+        }
       }
     }
 
@@ -2185,6 +2507,11 @@ export class TaiwanCyclingGame {
       }
     }
 
+    // Shuishe Sprint King timed segment on Sun Moon Lake wooden boardwalk (水社段衝刺王)
+    if (this.route.id === 'sun_moon_lake') {
+      this.stepShuisheSprintChallenge(dt, speedKmh);
+    }
+
     // Check finish line!
     if (this.playerZ >= this.road.trackLength) {
       this.finishRace();
@@ -2196,6 +2523,132 @@ export class TaiwanCyclingGame {
     if (this.hudThrottle >= 0.05) {
       this.hudThrottle = 0;
       this.ui.updateHud(this.buildHudSnapshot());
+    }
+  }
+
+  private stepShuisheSprintChallenge(dt: number, speedKmh: number): void {
+    const sp = this.shuisheSprint;
+    if (sp.resultTimer > 0) {
+      sp.resultTimer = Math.max(0, sp.resultTimer - dt);
+      if (sp.resultTimer <= 0 && sp.phase === 'finished') {
+        sp.phase = 'idle';
+      }
+    }
+
+    const lapLen = Math.max(1, this.road.lapLength > 0 ? this.road.lapLength : this.road.trackLength);
+    const lapIdx = Math.floor(this.playerZ / lapLen);
+    const lapPct = (this.playerZ % lapLen) / lapLen;
+    const START_PCT = 0.08;
+    const END_PCT = 0.18;
+
+    // Trigger timed sprint segment upon entering the Shuishe wooden boardwalk start gate
+    if (sp.phase !== 'active' && !sp.completedLaps.has(lapIdx) && lapPct >= START_PCT && lapPct < END_PCT - 0.005) {
+      sp.phase = 'active';
+      sp.activeLap = lapIdx;
+      sp.startTimeSec = this.raceTime;
+      sp.elapsedSec = 0;
+      sp.progressFrac = Math.max(0, Math.min(1, (lapPct - START_PCT) / (END_PCT - START_PCT)));
+      sp.peakSpeedKmh = speedKmh;
+      sp.speedSumKmh = speedKmh;
+      sp.speedSamples = 1;
+      sp.resultTimer = 0;
+      this.audio.playLapComplete(false);
+      this.addCallout('⚡ 水社段衝刺王・計時開始！全力抽車！', '#fde047', 0.5, 0.44);
+      this.showBanner(`⚡ 水社段衝刺王開跑！目標 ${SHUISHE_SPRINT_TARGET_SEC.toFixed(1)}s・征服木棧道！`, 2.6);
+      return;
+    }
+
+    if (sp.phase === 'active') {
+      sp.elapsedSec = Math.max(0, this.raceTime - sp.startTimeSec);
+      sp.peakSpeedKmh = Math.max(sp.peakSpeedKmh, speedKmh);
+      sp.speedSumKmh += speedKmh;
+      sp.speedSamples += 1;
+      const effPct = lapIdx > sp.activeLap ? END_PCT : lapPct;
+      sp.progressFrac = Math.max(0, Math.min(1, (effPct - START_PCT) / (END_PCT - START_PCT)));
+
+      // Crossed the Shuishe Sprint King finish gate!
+      if (lapPct >= END_PCT || lapIdx > sp.activeLap) {
+        sp.completedLaps.add(sp.activeLap);
+        const timeSec = Number(Math.max(1.5, sp.elapsedSec).toFixed(2));
+        const peakSpeedKmh = Number(sp.peakSpeedKmh.toFixed(1));
+        const avgSpeedKmh = Number((sp.speedSumKmh / Math.max(1, sp.speedSamples)).toFixed(1));
+        const char = getCharacterById(this.save.selectedCharId);
+
+        const prevBest = this.save.shuisheSprintBestSec;
+        const isNewRecord = prevBest === null || timeSec < prevBest;
+        const beatTarget = timeSec <= SHUISHE_SPRINT_TARGET_SEC;
+
+        const entryId = `player_${Date.now()}`;
+        const board = [...(this.save.shuisheSprintLeaderboard ?? [])];
+        board.push({
+          id: entryId,
+          name: `${char.name}（玩家）`,
+          characterId: char.id,
+          isPlayer: true,
+          timeSec,
+          peakSpeedKmh,
+          avgSpeedKmh,
+          recordedAt: Date.now(),
+        });
+        board.sort((a, b) => a.timeSec - b.timeSec);
+        const trimmed = board.slice(0, 8);
+        const rankIdx = trimmed.findIndex((e) => e.id === entryId);
+        const rank = rankIdx >= 0 ? rankIdx + 1 : trimmed.length + 1;
+
+        this.save.shuisheSprintLeaderboard = trimmed;
+        if (isNewRecord) {
+          this.save.shuisheSprintBestSec = timeSec;
+        }
+        if (beatTarget || rank === 1) {
+          this.save.shuisheSprintBadgeEarned = true;
+        }
+
+        const bonusCoins = rank === 1 ? 120 : isNewRecord ? 100 : beatTarget ? 80 : 30;
+        this.save.coins += bonusCoins;
+        void persistPlayerSave(this.save);
+
+        const badgeTitle =
+          rank === 1
+            ? '👑 水社段衝刺王'
+            : beatTarget
+              ? '⚡ 水社段衝刺達標'
+              : '🚴 木棧道完賽計時';
+
+        const summary: SprintChallengeSummary = {
+          segmentName: '水社段衝刺王',
+          timeSec,
+          targetTimeSec: SHUISHE_SPRINT_TARGET_SEC,
+          peakSpeedKmh,
+          avgSpeedKmh,
+          rank,
+          totalEntries: trimmed.length,
+          beatTarget,
+          isNewRecord,
+          bonusCoins,
+          badgeTitle,
+        };
+
+        sp.phase = 'finished';
+        sp.progressFrac = 1;
+        sp.lastResult = summary;
+        sp.resultTimer = 5.4;
+        if (!sp.bestThisRace || timeSec < sp.bestThisRace.timeSec) {
+          sp.bestThisRace = summary;
+        }
+
+        this.audio.playLapComplete(beatTarget || rank === 1);
+        if (isNewRecord || rank === 1) {
+          this.audio.playUpgrade();
+        }
+
+        const headline = isNewRecord
+          ? `👑 新紀錄！水社段衝刺王第 ${rank} 名・${timeSec.toFixed(2)}s（+🪙${bonusCoins}）`
+          : beatTarget
+            ? `⚡ 水社段衝刺達標！第 ${rank} 名・${timeSec.toFixed(2)}s（+🪙${bonusCoins}）`
+            : `🚴 水社段計時完成：${timeSec.toFixed(2)}s・第 ${rank} 名（+🪙${bonusCoins}）`;
+        this.addCallout(headline, rank === 1 || isNewRecord ? '#ffd426' : '#4ade80', 0.5, 0.42);
+        this.showBanner(`${badgeTitle}｜${timeSec.toFixed(2)}s・極速 ${peakSpeedKmh.toFixed(1)} km/h｜獎勵 +🪙${bonusCoins}`, 3.8);
+      }
     }
   }
 
@@ -2319,18 +2772,23 @@ export class TaiwanCyclingGame {
 
     void persistPlayerSave(this.save);
 
+    const checkedSpots = this.road.photoSpots.filter((s) => s.checkedIn);
     this.lastResult = {
       routeId: this.route.id,
       routeName: this.route.name,
       rank,
       totalRacers,
       timeSec: this.raceTime,
-      coinsEarned,
+      coinsEarned: coinsEarned + this.photoCoinsEarnedThisRace,
       medalName: dnf ? '關門殘念（未獲獎牌）' : this.route.medalName,
       isNewMedal,
       topSpeedKmh: this.topSpeedKmh,
       podiumEntries: this.buildPodiumEntries(rank),
       dnf,
+      sprintSummary: this.shuisheSprint.bestThisRace ?? undefined,
+      photoSpotsChecked: checkedSpots.length,
+      photoSpotsTotal: this.road.photoSpots.length,
+      photoSpotNames: checkedSpots.map((s) => s.name),
     };
 
     if (dnf) {
@@ -2345,14 +2803,62 @@ export class TaiwanCyclingGame {
       return;
     }
 
+    this.beginVictoryParade(rank);
+  }
+
+  private beginVictoryParade(rank: number): void {
     this.screen = 'victory';
+    this.modal = 'none';
     this.paradeTime = 0;
-    this.playerZ = 0;
-    this.playerBubble = rank === 1 ? '奪冠啦！謝謝中台灣的鄉親！' : '順利完賽！太爽啦！';
+    this.paradeZ = 0;
+    this.paradeWaveTimer = 1.8;
+    this.paradeCheerCooldown = 2.6;
+    this.paradeWaveIndex = 0;
+    this.playerX = 0;
+    this.playerBubble = rank === 1 ? '奪冠啦！謝謝中台灣的鄉親！' : '順利完賽！感謝大家熱情歡呼！';
     this.playerBubbleExpr = 'laugh';
+    this.renderer.resetParade();
+    this.renderer.triggerParadeBurst(44);
     this.audio.playVictoryFanfare();
+    this.audio.playParadeCheerBurst(true);
     this.audio.playBgm('victory');
+    this.syncPrevRenderState();
     this.refreshUi();
+  }
+
+  public startVictoryParade(rank = 1): void {
+    this.audio.stopRideAmbience();
+    const clampedRank = Math.max(1, Math.min(6, Math.round(rank)));
+    const totalRacers = this.road.npcs.length + 1;
+    if (!this.lastResult) {
+      this.lastResult = {
+        routeId: this.route.id,
+        routeName: this.route.name,
+        rank: clampedRank,
+        totalRacers,
+        timeSec: Math.max(48.5, this.raceTime),
+        coinsEarned: this.route.rewardCoins + (clampedRank === 1 ? 120 : 45),
+        medalName: this.route.medalName,
+        isNewMedal: !this.save.medals[this.route.id],
+        topSpeedKmh: Math.max(52, this.topSpeedKmh),
+        podiumEntries: this.buildPodiumEntries(clampedRank),
+      };
+    } else {
+      this.lastResult.rank = clampedRank;
+    }
+    this.beginVictoryParade(clampedRank);
+  }
+
+  public waveParade(): void {
+    if (this.screen !== 'victory') return;
+    this.paradeWaveTimer = 1.65;
+    this.paradeCheerCooldown = 3.2;
+    this.paradeWaveIndex = (this.paradeWaveIndex + 1) % PARADE_WAVE_LINES.length;
+    this.playerBubble = PARADE_WAVE_LINES[this.paradeWaveIndex];
+    this.playerBubbleExpr = 'laugh';
+    this.renderer.triggerParadeBurst(42);
+    this.audio.playParadeCheerBurst(true);
+    navigator.vibrate?.(15);
   }
 
   public enterPodium(): void {
@@ -2559,6 +3065,9 @@ export class TaiwanCyclingGame {
       gradePct: this.telemetry.realGradePct,
       elevationM,
       showElevation: this.route.elevationPeakM >= 400,
+      ambientTempC: this.ambientTempC,
+      coldStress: this.coldStress,
+      coldWarningActive: this.coldWarningActive,
       highwayCode: this.route.highwayCode,
       distanceKm: distKm,
       totalKm: totalGameKm,
@@ -2635,6 +3144,26 @@ export class TaiwanCyclingGame {
       shiftHintText: this.telemetry.shiftHintText,
       debugOpen: this.debugOpen,
       riderMood: this.computeRiderMood(),
+      sprintChallenge: (() => {
+        const sp = this.shuisheSprint;
+        const visible = this.route.id === 'sun_moon_lake' && (sp.phase === 'active' || (sp.phase === 'finished' && sp.resultTimer > 0));
+        const refSec = this.save.shuisheSprintBestSec ?? SHUISHE_SPRINT_TARGET_SEC;
+        const paceDeltaSec =
+          sp.phase === 'active' && sp.progressFrac > 0.04
+            ? Number((sp.elapsedSec - refSec * sp.progressFrac).toFixed(2))
+            : null;
+        return {
+          visible,
+          phase: sp.phase,
+          elapsedSec: sp.elapsedSec,
+          progressFrac: sp.progressFrac,
+          peakSpeedKmh: sp.peakSpeedKmh,
+          targetTimeSec: SHUISHE_SPRINT_TARGET_SEC,
+          bestTimeSec: this.save.shuisheSprintBestSec,
+          paceDeltaSec,
+          result: sp.lastResult,
+        };
+      })(),
     };
   }
 
@@ -2671,6 +3200,7 @@ export class TaiwanCyclingGame {
     const progress = Math.max(0, Math.min(1, interpZ / Math.max(1, this.road.trackLength)));
     const seg = this.getCurrentSegment();
     const equippedBike = getBikeById(this.save.selectedBikeId);
+    const equippedWheel = getWheelById(this.save.selectedWheelId);
 
     this.renderer.render({
       route: this.route,
@@ -2679,9 +3209,18 @@ export class TaiwanCyclingGame {
       isAeroLegend: Boolean(equippedBike.isAeroLegend || FRAME_UPGRADES[this.save.frameLevel]?.isAeroLegend),
       paintColor: getPaintColorById(this.save.paintColorId),
       paintFinish: this.save.paintFinishId,
+      paintPattern: this.save.paintPatternId,
+      bikeStickers: this.save.bikeStickers,
+      wheelRimDepthMm: equippedWheel.rimDepthMm,
+      wheelTier: equippedWheel.tier,
+      wheelSpecialty: equippedWheel.specialty,
+      rotorStyle: equippedWheel.rotorStyle,
+      bikeTubeProfile: equippedBike.tubeProfile,
       riderMood: this.computeRiderMood(),
       pickupSparkleTimer: this.pickupSparkleTimer,
       pickupSparkleColor: this.pickupSparkleColor,
+      photoCheckInFx: this.photoCheckInFx,
+      checkedPhotoSpotIds: this.checkedPhotoSpotIds,
       segments: this.road.segments,
       items: this.screen === 'title' ? [] : this.road.items,
       npcs: this.screen === 'title' ? [] : this.road.npcs,
@@ -2738,9 +3277,17 @@ export class TaiwanCyclingGame {
       animeCutIn: this.animeCutIn,
       isParade: this.screen === 'victory',
       paradeTime: this.paradeTime,
+      paradeZ: this.paradeZ,
+      paradeWaveTimer: this.paradeWaveTimer,
       isPodium: this.screen === 'podium',
       podiumTime: this.podiumTime,
       raceResult: this.lastResult,
+      altitudeM: this.computeRouteAltitudeM(this.route, progress),
+      ambientTempC: this.ambientTempC,
+      coldIntensity: this.screen === 'playing' || this.screen === 'paused'
+        ? Math.max(0, Math.min(1, (10.5 - this.ambientTempC) / 7.8))
+        : 0,
+      coldWarningActive: this.coldWarningActive,
     });
   }
 
@@ -2820,6 +3367,15 @@ export class TaiwanCyclingGame {
           selectedRoute: self.save.selectedRouteId,
           frameLevel: self.save.frameLevel,
           wheelLevel: self.save.wheelLevel,
+          selectedBikeId: self.save.selectedBikeId,
+          selectedWheelId: self.save.selectedWheelId,
+          paintColorId: self.save.paintColorId,
+          paintFinishId: self.save.paintFinishId,
+          paintPatternId: self.save.paintPatternId,
+          bikeStickers: structuredClone(self.save.bikeStickers),
+          sprintSegmentActive: self.shuisheSprint.phase === 'active',
+          sprintSegmentTimeSec: Number(self.shuisheSprint.elapsedSec.toFixed(2)),
+          sprintBestSec: self.save.shuisheSprintBestSec,
           podiumPopCount: self.podiumPopCount,
           powerWatts: self.telemetry.powerWatts,
           cadenceRpm: self.telemetry.cadenceRpm,
@@ -2829,6 +3385,8 @@ export class TaiwanCyclingGame {
           rearTeeth: self.telemetry.rearTeeth,
           airDensityRho: Number(self.telemetry.airDensityRho.toFixed(3)),
           altitudeM: self.telemetry.altitudeM,
+          ambientTempC: self.ambientTempC,
+          coldStress: Number(self.coldStress.toFixed(2)),
           shiftRecommendation: self.telemetry.shiftRecommendation,
           debugOpen: self.debugOpen,
           // Stage 3: 3A Game Feel telemetry
@@ -2840,6 +3398,9 @@ export class TaiwanCyclingGame {
           standingBlend: Number(riderVis.standingBlend.toFixed(2)),
           draftStanceBlend: Number(riderVis.draftStanceBlend.toFixed(2)),
           redZoneAudioActive: self.audio.isRedZoneAudioActive(),
+          photoSpotsChecked: self.checkedPhotoSpotIds.size,
+          photoSpotsTotal: self.road.photoSpots.length,
+          discoveredLandmarksCount: self.save.discoveredLandmarks.length,
         };
       },
       tuning: TUNING_CONFIG,
@@ -2874,6 +3435,8 @@ export class TaiwanCyclingGame {
         self.modal = modal;
         self.refreshUi();
       },
+      startVictoryParade: (rank?: number) => self.startVictoryParade(rank),
+      waveParade: () => self.waveParade(),
       goToPodium: () => self.enterPodium(),
       popChampagne: () => self.popChampagne(),
       fillUltimate: () => {

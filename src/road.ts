@@ -1,11 +1,14 @@
 import { CHARACTERS, NPC_RIVAL_NAMES } from './data';
 import { TUNING_CONFIG, createPhysiologyState } from './physics';
 import type {
+  BoardwalkZone,
   CharacterId,
   MinimapPoint,
   NpcEntity,
   NpcPersonality,
   NpcTier,
+  PhotoLandmarkKind,
+  PhotoSpotInstance,
   PickupKind,
   RoadItem,
   RoadSegment,
@@ -23,6 +26,7 @@ export interface BuiltRoad {
   segmentSpans: TrackSegmentSpan[];
   items: RoadItem[];
   npcs: NpcEntity[];
+  photoSpots: PhotoSpotInstance[];
   minimapPoints: MinimapPoint[];
   trackLength: number;
   lapLength: number;
@@ -213,11 +217,12 @@ export function buildRoadForRoute(
           : '無風';
     const subMeta = `第${span.spec.order}段・坡 ${slopeStr}・${windStr}`;
 
+    const aidSide: -1 | 1 = style === 'sun_moon_lake' || style === 'coast_north' ? -1 : 1;
     if (span.spec.event === 'aid_station' || span.spec.event === 'last_aid_station') {
       const spIdx = Math.floor(span.startIndex + (span.endIndex - span.startIndex) * 0.22);
       setPropAt(spIdx, {
         kind: 'supply_station',
-        side: 1,
+        side: aidSide,
         offset: 1.38,
         label: span.spec.label,
         subLabel: span.spec.event === 'last_aid_station' ? '最後補給點・補滿水與膠' : '補給站・水壺/香蕉/能量膠',
@@ -229,14 +234,14 @@ export function buildRoadForRoute(
       const numBase = span.spec.event === 'aid_station_1_2' ? 1 : 3;
       setPropAt(s1, {
         kind: 'supply_station',
-        side: 1,
+        side: aidSide,
         offset: 1.38,
         label: `補給站 #${numBase}・${span.spec.label}`,
         subLabel: '免費水壺・香蕉・能量膠',
       });
       setPropAt(s2, {
         kind: 'supply_station',
-        side: 1,
+        side: aidSide,
         offset: 1.38,
         label: `補給站 #${numBase + 1}・${span.spec.label}`,
         subLabel: '免費水壺・香蕉・能量膠',
@@ -253,7 +258,7 @@ export function buildRoadForRoute(
     }
   }
 
-  // Additional iconic Taiwan route landmarks (cafes on 139, 4 lighthouses on 620)
+  // Additional iconic Taiwan route landmarks (cafes on 139, 4 lighthouses on 620, authentic Sun Moon Lake landmarks)
   if (route.id === 'route_139') {
     setPropAt(Math.floor(finishIndex * 0.56), {
       kind: 'cycling_cafe',
@@ -274,10 +279,395 @@ export function buildRoadForRoute(
     setPropAt(Math.floor(finishIndex * 0.26), { kind: 'lighthouse', side: 1, offset: 1.75, label: '富貴角燈塔', subLabel: '極北點・雨霧濕滑' });
     setPropAt(Math.floor(finishIndex * 0.55), { kind: 'lighthouse', side: -1, offset: 1.75, label: '國聖燈塔', subLabel: '極西點・西部夜騎' });
     setPropAt(Math.floor(finishIndex * 0.92), { kind: 'lighthouse', side: 1, offset: 1.75, label: '鵝鑾鼻燈塔', subLabel: '極南點・終點決戰' });
+  } else if (route.id === 'sun_moon_lake') {
+    for (let lap = 0; lap < totalLaps; lap++) {
+      const lapBase = lap * lapSegs;
+      // 水社碼頭 (Shuishe Pier) — scenic lakeside pier plaza right near start/lap gate
+      setPropAt(lapBase + 22, {
+        kind: 'shuishe_pier',
+        side: 1,
+        offset: 1.88,
+        label: '水社碼頭',
+        subLabel: '湖畔木棧廣場・遊艇泊區',
+      });
+      // 向山遊客中心 (Xiangshan Visitor Center) — curved fair-faced concrete architecture on land side
+      setPropAt(lapBase + Math.floor(lapSegs * 0.21), {
+        kind: 'xiangshan_center',
+        side: -1,
+        offset: 1.54,
+        label: '向山遊客中心',
+        subLabel: '清水模建築・無邊際湖景',
+      });
+      // 玄光寺 (Xuanguang Temple) — hillside temple overlooking Lalu Island
+      setPropAt(lapBase + Math.floor(lapSegs * 0.48), {
+        kind: 'xuanguang_temple',
+        side: -1,
+        offset: 1.5,
+        label: '玄光寺',
+        subLabel: '遠眺拉魯島・阿婆茶葉蛋',
+      });
+      // 伊達邵碼頭 (Ita Thao Pier) — lakeside tribal village & wooden pier
+      setPropAt(lapBase + Math.floor(lapSegs * 0.63), {
+        kind: 'itathao_pier',
+        side: -1,
+        offset: 1.46,
+        label: '伊達邵碼頭',
+        subLabel: '邵族湖畔老街・逐鹿市集',
+      });
+      // 九蛙疊像 (Nine Frogs Stack) — bronze sculpture rising from shallow emerald lake water
+      setPropAt(lapBase + Math.floor(lapSegs * 0.755), {
+        kind: 'nine_frogs',
+        side: 1,
+        offset: 1.88,
+        label: '九蛙疊像',
+        subLabel: '水蛙頭步道・水位指標',
+      });
+      // 文武廟 (Wenwu Temple) — grand golden-yellow tiled palace temple on mountain side
+      setPropAt(lapBase + Math.floor(lapSegs * 0.87), {
+        kind: 'wenwu_temple',
+        side: -1,
+        offset: 1.56,
+        label: '文武廟',
+        subLabel: '金瓦飛簷・環潭制高點',
+      });
+    }
+  } else if (route.id === 'wuling_west') {
+    // Authentic 台14甲 roadside elevation signs aligned to computeRouteAltitudeM knots:
+    // 1500m (44.6%), 2000m 翠峰 (62.5%), 2756m 鳶峰 (81.25%), 3070m 昆陽 (92.6%)
+    setPropAt(Math.floor(finishIndex * 0.446), {
+      kind: 'elevation_sign',
+      side: 1,
+      offset: 1.28,
+      label: '標高 1500m',
+      subLabel: '清境門戶・台灣鐵杉林帶',
+    });
+    setPropAt(Math.floor(finishIndex * 0.625), {
+      kind: 'elevation_sign',
+      side: -1,
+      offset: 1.28,
+      label: '標高 2000m 翠峰',
+      subLabel: '高山雲海帶・氣溫驟降',
+    });
+    setPropAt(Math.floor(finishIndex * 0.8125), {
+      kind: 'elevation_sign',
+      side: 1,
+      offset: 1.28,
+      label: '標高 2756m 鳶峰',
+      subLabel: '玉山箭竹・高原缺氧區',
+    });
+    setPropAt(Math.floor(finishIndex * 0.926), {
+      kind: 'elevation_sign',
+      side: -1,
+      offset: 1.28,
+      label: '標高 3070m 昆陽',
+      subLabel: '天堂路起點・低溫極限',
+    });
   }
 
-  // 4. Create road segments + authentic Taiwan roadside props & landmarks
-  const milepostStep = Math.max(82, Math.floor(finishIndex / 14));
+  // 4. Precompute convenience store & aid-station clear zones so trees/poles/mirrors never overlap them
+  const storeInterval = style === 'route_139' ? 155 : Math.max(165, Math.floor(finishIndex / 5));
+  const storeIndices = new Map<number, -1 | 1>();
+  const clearZones: Array<{ idx: number; side: -1 | 1; radius: number }> = [];
+
+  const getStoreSide = (idx: number): -1 | 1 => {
+    if (style === 'route_139') return idx % 2 === 0 ? -1 : 1;
+    if (style === 'coast_west' || style === 'tour_620') return 1;
+    if (style === 'sun_moon_lake' || style === 'coast_north') return -1;
+    return idx % 2 === 0 ? 1 : -1;
+  };
+
+  for (const [lmIdx, lmProp] of landmarkMap.entries()) {
+    if (
+      lmProp.kind === 'supply_station' ||
+      lmProp.kind === 'cycling_cafe' ||
+      lmProp.kind === 'lighthouse' ||
+      lmProp.kind === 'xiangshan_center' ||
+      lmProp.kind === 'xuanguang_temple' ||
+      lmProp.kind === 'itathao_pier' ||
+      lmProp.kind === 'wenwu_temple'
+    ) {
+      const s: -1 | 1 = lmProp.side === -1 ? -1 : 1;
+      clearZones.push({ idx: lmIdx, side: s, radius: 14 });
+      if (lmProp.kind === 'supply_station') {
+        const sSide = getStoreSide(lmIdx);
+        // Place convenience store opposite or cleanly beside supply station without overlapping
+        const cSide: -1 | 1 =
+          style === 'sun_moon_lake' || style === 'coast_north'
+            ? -1
+            : style === 'coast_west' || style === 'tour_620'
+              ? 1
+              : s === 1
+                ? -1
+                : 1;
+        const storeIdx = cSide === s ? Math.min(finishIndex - 22, lmIdx + 16) : lmIdx;
+        storeIndices.set(storeIdx, cSide === s ? sSide : cSide);
+        clearZones.push({ idx: storeIdx, side: cSide === s ? sSide : cSide, radius: 18 });
+      }
+    }
+  }
+
+  // Additional iconic 24H convenience store stops along each route
+  if (style === 'route_139' && finishIndex > 70) {
+    storeIndices.set(38, -1);
+    clearZones.push({ idx: 38, side: -1, radius: 18 });
+  }
+  for (let sIdx = 95; sIdx < finishIndex - 32; sIdx += storeInterval) {
+    const jittered = Math.min(finishIndex - 32, Math.max(28, sIdx + Math.floor((rng() - 0.5) * 18)));
+    const sBridge =
+      style === 'zhongliao' &&
+      ((jittered >= bridge1Start && jittered <= bridge1End) || (jittered >= bridge2Start && jittered <= bridge2End));
+    if (sBridge || landmarkMap.has(jittered)) continue;
+    // Avoid placing too close to an existing store
+    let tooClose = false;
+    for (const existing of storeIndices.keys()) {
+      if (Math.abs(existing - jittered) < 36) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    const sSide = getStoreSide(jittered);
+    storeIndices.set(jittered, sSide);
+    clearZones.push({ idx: jittered, side: sSide, radius: 18 });
+  }
+
+  const isInClearZone = (idx: number, side: -1 | 1): boolean => {
+    for (let c = 0; c < clearZones.length; c++) {
+      const z = clearZones[c];
+      if (z.side === side && Math.abs(idx - z.idx) <= z.radius) return true;
+    }
+    return false;
+  };
+
+  // 4a. Route-specific iconic Taiwanese Photo Landmarks & Scenic Viewpoints (台灣在地拍照打卡景點)
+  //     Placed with dedicated clearZones so no trees, utility poles, mirrors, or convenience stores overlap them.
+  const photoSpots: PhotoSpotInstance[] = [];
+  const photoPropMap = new Map<number, RoadSegment['props'][number]>();
+
+  const registerPhotoSpot = (
+    rawIdx: number,
+    id: string,
+    kind: PhotoLandmarkKind,
+    preferredSide: -1 | 1,
+    name: string,
+    subLabel: string,
+    coinReward = 25,
+  ): void => {
+    let idx = Math.max(24, Math.min(finishIndex - 24, rawIdx));
+    // Nudge away from bridges, existing landmarks, or convenience stores so spacing is always clean
+    for (let tries = 0; tries < 8; tries++) {
+      const onBridge =
+        style === 'zhongliao' &&
+        ((idx >= bridge1Start - 8 && idx <= bridge1End + 8) || (idx >= bridge2Start - 8 && idx <= bridge2End + 8));
+      if (!onBridge && !landmarkMap.has(idx) && !storeIndices.has(idx) && !photoPropMap.has(idx)) {
+        break;
+      }
+      idx = Math.min(finishIndex - 24, idx + 8);
+    }
+
+    const segPct = idx / Math.max(1, finishIndex);
+    const isCoastAt =
+      style === 'coast_west' ||
+      style === 'coast_north' ||
+      (style === 'tour_620' && (segPct < 0.36 || (segPct >= 0.55 && segPct < 0.8)));
+    let side: -1 | 1 = preferredSide;
+    // Keep photo observation decks cleanly anchored to the scenic land shoulder (never floating in water)
+    if (style === 'sun_moon_lake' || style === 'coast_north') {
+      side = -1;
+    } else if (style === 'coast_west' || (style === 'tour_620' && isCoastAt)) {
+      side = 1;
+    }
+
+    const offset = kind === 'photo_coastal_lighthouse' ? 1.32 : 1.26;
+    photoPropMap.set(idx, {
+      kind,
+      side,
+      offset,
+      scale: 1.0,
+      label: name,
+      subLabel,
+      photoSpotId: id,
+    });
+    clearZones.push({ idx, side, radius: 24 });
+    photoSpots.push({
+      id,
+      routeId: route.id,
+      kind,
+      name,
+      subLabel,
+      segmentIndex: idx,
+      z: idx * SEGMENT_LENGTH,
+      side,
+      coinReward,
+      checkedIn: false,
+    });
+  };
+
+  if (route.id === 'route_139') {
+    registerPhotoSpot(44, 'r139_baguashan_deck', 'photo_baguashan_deck', 1, '八卦山稜線觀景台', '彰化平原夕陽展望', 25);
+    registerPhotoSpot(Math.floor(finishIndex * 0.68), 'r139_fengshan_deck', 'photo_baguashan_deck', -1, '鳳山寺單車打卡點', '139 縣道車友聖地', 30);
+  } else if (route.id === 'fengguizui') {
+    registerPhotoSpot(46, 'fgz_forest_deck', 'photo_fengguizui_deck', 1, '萬溪林蔭觀景台', '北28 山谷打卡涼亭', 25);
+    registerPhotoSpot(Math.floor(finishIndex * 0.82), 'fgz_summit_pavilion', 'photo_fengguizui_deck', -1, '風櫃嘴展望台涼亭', '640m 聖地必拍涼亭', 35);
+  } else if (route.id === 'north_coast') {
+    registerPhotoSpot(44, 'nc_baishawan_deck', 'photo_coastal_lighthouse', -1, '白沙灣海景觀景台', '台2線蔚藍海岸打卡', 25);
+    registerPhotoSpot(Math.floor(finishIndex * 0.66), 'nc_fuguijiao_lighthouse', 'photo_coastal_lighthouse', -1, '富貴角燈塔觀景台', '台灣極北地標打卡', 35);
+  } else if (route.id === 'sun_moon_lake') {
+    registerPhotoSpot(42, 'sml_xiangshan_deck', 'photo_sunmoon_deck', -1, '向山湖畔觀景台', '日月潭水岸打卡點', 25);
+    registerPhotoSpot(Math.floor(lapSegs * 0.72), 'sml_nine_frogs_deck', 'photo_sunmoon_deck', -1, '九蛙疊像觀景台', '水蛙頭人氣打卡地標', 35);
+  } else if (route.id === 'zhongliao_mountain') {
+    registerPhotoSpot(46, 'zl_mushroom_pavilion', 'photo_mushroom_pavilion', 1, '中寮山香菇亭展望台', '月世界惡地奇景', 25);
+    registerPhotoSpot(Math.floor(finishIndex * 0.78), 'zl_lotus_pavilion', 'photo_mushroom_pavilion', -1, '蓮花亭觀景台', '南台灣車友攻頂必拍', 35);
+  } else if (route.id === 'provincial_17') {
+    registerPhotoSpot(46, 'p17_budai_deck', 'photo_coastal_lighthouse', 1, '布袋濱海觀景台', '台17線海景打卡點', 25);
+    registerPhotoSpot(Math.floor(finishIndex * 0.72), 'p17_guosheng_lighthouse', 'photo_coastal_lighthouse', 1, '七股國聖燈塔觀景台', '台灣極西沙洲地標', 35);
+  } else if (route.id === 'wuling_west') {
+    registerPhotoSpot(44, 'wl_cingjing_deck', 'photo_wuling_deck', 1, '清境高山觀景台', '台14甲雲端打卡點', 30);
+    registerPhotoSpot(Math.floor(finishIndex * 0.68), 'wl_kunyang_deck', 'photo_wuling_deck', -1, '昆陽雲海觀景台', '遠眺合歡山天堂路', 40);
+    registerPhotoSpot(Math.floor(finishIndex * 0.94), 'wl_summit_monument', 'photo_wuling_deck', 1, '武嶺 3275m 紀念碑', '台灣公路最高點打卡', 50);
+  } else if (route.id === 'changhua_100k') {
+    registerPhotoSpot(46, 'ch100_baguashan_deck', 'photo_baguashan_deck', 1, '八卦山大佛觀景台', '彰化百K經典地標', 30);
+    registerPhotoSpot(Math.floor(finishIndex * 0.66), 'ch100_songboling_deck', 'photo_baguashan_deck', -1, '松柏嶺茶香觀景台', '八卦台地全景打卡', 35);
+  } else if (route.id === 'taipei_kaohsiung_360') {
+    registerPhotoSpot(46, 'tk360_gaomei_deck', 'photo_coastal_lighthouse', 1, '高美濕地海景觀景台', '西濱夕陽風車打卡', 30);
+    registerPhotoSpot(Math.floor(finishIndex * 0.68), 'tk360_budai_lighthouse', 'photo_coastal_lighthouse', 1, '布袋港燈塔觀景台', '北高360海線地標', 40);
+  } else if (route.id === 'four_extremes_620') {
+    registerPhotoSpot(46, 'fe620_sandiaojiao', 'photo_coastal_lighthouse', 1, '三貂角極東觀景台', '四極點起程燈塔打卡', 35);
+    registerPhotoSpot(Math.floor(finishIndex * 0.32), 'fe620_fuguijiao', 'photo_coastal_lighthouse', 1, '富貴角極北觀景台', '四極點北端燈塔', 40);
+    registerPhotoSpot(Math.floor(finishIndex * 0.62), 'fe620_guosheng', 'photo_coastal_lighthouse', 1, '國聖極西觀景台', '四極點西端燈塔', 45);
+    registerPhotoSpot(Math.floor(finishIndex * 0.88), 'fe620_eluanbi', 'photo_coastal_lighthouse', 1, '鵝鑾鼻極南觀景台', '四極點終極地標', 55);
+  }
+
+  // 4b. Precompute rich Taiwanese roadside architectural scenery (牌樓, 鐵皮屋商街, 廟宇, 木屋咖啡廳)
+  //     respecting water sides, bridges, and existing clear zones so nothing overlaps awkwardly
+  const sceneryBuildingMap = new Map<number, RoadSegment['props'][number]>();
+  const canPlaceBuildingAt = (idx: number, side: -1 | 1, minGap = 24): boolean => {
+    if (idx < 16 || idx >= finishIndex - 22) return false;
+    if (landmarkMap.has(idx) || storeIndices.has(idx) || photoPropMap.has(idx) || sceneryBuildingMap.has(idx)) return false;
+    if (
+      style === 'zhongliao' &&
+      ((idx >= bridge1Start - 6 && idx <= bridge1End + 6) || (idx >= bridge2Start - 6 && idx <= bridge2End + 6))
+    ) {
+      return false;
+    }
+    const segPct = idx / Math.max(1, finishIndex);
+    const isCoastAt =
+      style === 'coast_west' ||
+      style === 'coast_north' ||
+      (style === 'tour_620' && (segPct < 0.36 || (segPct >= 0.55 && segPct < 0.8)));
+    if (side === -1 && (style === 'coast_west' || (style === 'tour_620' && isCoastAt))) return false;
+    if (side === 1 && (style === 'sun_moon_lake' || style === 'coast_north')) return false;
+    for (let c = 0; c < clearZones.length; c++) {
+      const z = clearZones[c];
+      if (z.side === side && Math.abs(idx - z.idx) < minGap) return false;
+    }
+    return true;
+  };
+
+  const addSceneryBuilding = (
+    idx: number,
+    kind: 'temple_archway' | 'roadside_shops' | 'taiwan_temple' | 'mountain_cafe',
+    side: -1 | 1,
+    label?: string,
+    clearRadius = 22,
+  ): boolean => {
+    if (!canPlaceBuildingAt(idx, side, clearRadius + 4)) return false;
+    sceneryBuildingMap.set(idx, {
+      kind,
+      side,
+      offset: 1.24,
+      scale: 0.96 + rng() * 0.08,
+      label,
+    });
+    clearZones.push({ idx, side, radius: clearRadius });
+    return true;
+  };
+
+  if (style !== 'wuling') {
+    const landSideFor = (idx: number, preferred: -1 | 1): -1 | 1 => {
+      const segPct = idx / Math.max(1, finishIndex);
+      const isCoastAt =
+        style === 'coast_west' ||
+        style === 'coast_north' ||
+        (style === 'tour_620' && (segPct < 0.36 || (segPct >= 0.55 && segPct < 0.8)));
+      if (style === 'sun_moon_lake' || style === 'coast_north') return -1;
+      if (style === 'coast_west' || (style === 'tour_620' && isCoastAt)) return 1;
+      return preferred;
+    };
+
+    // Route-specific iconic opening & landmark placements so players experience all 5 roadside scenes naturally
+    if (route.id === 'route_139') {
+      addSceneryBuilding(24, 'roadside_shops', 1, '彰化路邊商街');
+      addSceneryBuilding(58, 'temple_archway', 1, '八卦山牌樓');
+      addSceneryBuilding(74, 'taiwan_temple', -1, '福德宮');
+      addSceneryBuilding(114, 'mountain_cafe', -1, '山林單車咖啡');
+      addSceneryBuilding(Math.floor(finishIndex * 0.94), 'temple_archway', -1, '鳳山寺牌樓');
+    } else if (route.id === 'sun_moon_lake') {
+      for (let lap = 0; lap < totalLaps; lap++) {
+        const lapBase = lap * lapSegs;
+        addSceneryBuilding(lapBase + 46, 'roadside_shops', -1, '水社老街');
+        addSceneryBuilding(lapBase + Math.floor(lapSegs * 0.33), 'mountain_cafe', -1, '湖畔森林咖啡');
+        addSceneryBuilding(lapBase + Math.floor(lapSegs * 0.44), 'temple_archway', -1, '玄光寺牌樓');
+        addSceneryBuilding(lapBase + Math.floor(lapSegs * 0.69), 'roadside_shops', -1, '伊達邵商街');
+        addSceneryBuilding(lapBase + Math.floor(lapSegs * 0.83), 'temple_archway', -1, '文武廟牌樓');
+        addSceneryBuilding(lapBase + Math.floor(lapSegs * 0.91), 'taiwan_temple', -1, '潭畔土地公廟');
+      }
+    } else if (style === 'fengguizui' || style === 'zhongliao') {
+      addSceneryBuilding(26, 'roadside_shops', 1, '山腳柑仔店');
+      addSceneryBuilding(62, 'taiwan_temple', -1, '山徑土地公廟');
+      addSceneryBuilding(102, 'mountain_cafe', 1, '山林木屋咖啡');
+      addSceneryBuilding(Math.floor(finishIndex * 0.52), 'temple_archway', 1, '山門牌樓');
+      addSceneryBuilding(Math.floor(finishIndex * 0.72), 'mountain_cafe', -1, '林蔭休憩咖啡');
+    } else if (route.id === 'changhua_100k') {
+      addSceneryBuilding(26, 'roadside_shops', 1, '彰化路邊商街');
+      addSceneryBuilding(66, 'temple_archway', -1, '八卦山牌樓');
+      addSceneryBuilding(96, 'taiwan_temple', 1, '庄頭大廟');
+      addSceneryBuilding(Math.floor(finishIndex * 0.42), 'mountain_cafe', -1, '松柏嶺單車咖啡');
+    } else {
+      // Coastal & endurance routes (北海岸, 台17線, 一日北高360, 四極點620)
+      addSceneryBuilding(28, 'roadside_shops', landSideFor(28, 1), '海線路邊商街');
+      addSceneryBuilding(72, 'temple_archway', landSideFor(72, -1), '媽祖廟牌樓');
+      addSceneryBuilding(98, 'taiwan_temple', landSideFor(98, 1), '海口媽祖廟');
+    }
+
+    // Periodic scenic rhythm along the remainder of every route
+    const sceneryPool: Array<'roadside_shops' | 'mountain_cafe' | 'temple_archway' | 'taiwan_temple'> =
+      style === 'route_139' || style === 'fengguizui' || style === 'zhongliao'
+        ? ['mountain_cafe', 'roadside_shops', 'taiwan_temple', 'mountain_cafe', 'temple_archway', 'roadside_shops']
+        : style === 'sun_moon_lake'
+          ? ['mountain_cafe', 'roadside_shops', 'taiwan_temple', 'temple_archway']
+          : ['roadside_shops', 'taiwan_temple', 'roadside_shops', 'temple_archway', 'mountain_cafe'];
+
+    const buildingStep = style === 'route_139' ? 128 : Math.max(136, Math.floor(finishIndex / 18));
+    let poolCursor = 0;
+    let sideToggle: -1 | 1 = -1;
+    for (let bIdx = 142; bIdx < finishIndex - 38; bIdx += buildingStep) {
+      const jittered = Math.min(finishIndex - 38, Math.max(40, bIdx + Math.floor((rng() - 0.5) * 26)));
+      const kind = sceneryPool[poolCursor % sceneryPool.length];
+      poolCursor++;
+      sideToggle = sideToggle === -1 ? 1 : -1;
+      const bSide = landSideFor(jittered, sideToggle);
+      addSceneryBuilding(jittered, kind, bSide);
+    }
+  }
+
+  // Deterministic non-robotic placement cursors (varied spacing + alternating sides)
+  const milepostStep = Math.max(78, Math.floor(finishIndex / 14));
+  const baseMileStep = style === 'route_139' ? 44 : milepostStep;
+  let nextMileIdx = 16 + Math.floor(rng() * 8);
+  let mileSideToggle = 1;
+
+  let nextMirrorIdx = style === 'route_139' ? 18 : 26 + Math.floor(rng() * 10);
+  let nextPoleIdx = 12 + Math.floor(rng() * 6);
+  let poleSideToggle = style === 'route_139' ? -1 : 1;
+  let poleRunCount = 0;
+
+  let nextTetrapodIdx = 14 + Math.floor(rng() * 6);
+  let nextTurbineIdx = 16 + Math.floor(rng() * 12);
+  let nextTreeLeftIdx = 4 + Math.floor(rng() * 4);
+  let nextTreeRightIdx = 7 + Math.floor(rng() * 4);
+  let nextCurveSignIdx = 22;
+
   for (let i = 0; i < totalSegs; i++) {
     const pct = Math.min(1, i / Math.max(1, finishIndex));
     const span = spanForIndex(i);
@@ -291,9 +681,106 @@ export function buildRoadForRoute(
       ((i >= bridge1Start && i <= bridge1End) || (i >= bridge2Start && i <= bridge2End));
 
     const isGreenTunnel =
-      (route.id === 'route_139' && span.spec.event === 'peloton_surge') ||
+      (route.id === 'route_139' && (span.spec.event === 'peloton_surge' || (pct > 0.28 && pct < 0.64))) ||
       (route.id === 'changhua_100k' && span.spec.event === 'aid_station_1_2') ||
       (route.id === 'zhongliao_mountain' && span.spec.event === 'apex_line');
+
+    const isCoastSeg =
+      style === 'coast_west' ||
+      style === 'coast_north' ||
+      (style === 'tour_620' && (pct < 0.36 || (pct >= 0.55 && pct < 0.8)));
+    const leftHasWater = isBridge || style === 'coast_west' || (style === 'tour_620' && isCoastSeg);
+    const rightHasWater = isBridge || style === 'sun_moon_lake' || style === 'coast_north';
+
+    // Sun Moon Lake scenic wooden piers & over-water wooden boardwalks (水社碼頭 / 水上自行車道 / 伊達邵碼頭 / 九蛙木棧道)
+    let boardwalkZone: BoardwalkZone = 'none';
+    let boardwalkBlend = 0;
+    if (style === 'sun_moon_lake') {
+      const lapPos = i < finishIndex ? i % lapSegs : 0;
+      const lapPct = lapPos / Math.max(1, lapSegs);
+      const rampSegs = 8;
+      const calcBlend = (startPct: number, endPct: number): number => {
+        const sIdx = Math.floor(startPct * lapSegs);
+        const eIdx = Math.floor(endPct * lapSegs);
+        if (lapPos < sIdx || lapPos > eIdx) return 0;
+        const dIn = lapPos - sIdx;
+        const dOut = eIdx - lapPos;
+        const edgeDist = Math.min(dIn, dOut);
+        if (edgeDist >= rampSegs) return 1;
+        return easeInOut(0, 1, edgeDist / rampSegs);
+      };
+
+      if (i >= finishIndex || lapPct < 0.055 || lapPct > 0.945) {
+        boardwalkZone = 'shuishe_pier';
+        if (i >= finishIndex || lapPct < 0.042 || lapPct > 0.958) {
+          boardwalkBlend = 1;
+        } else if (lapPct < 0.055) {
+          boardwalkBlend = easeInOut(1, 0, (lapPct - 0.042) / 0.013);
+        } else {
+          boardwalkBlend = easeInOut(0, 1, (lapPct - 0.945) / 0.013);
+        }
+      } else {
+        const bXiangshan = calcBlend(0.08, 0.28);
+        const bItaThao = calcBlend(0.59, 0.68);
+        const bNineFrogs = calcBlend(0.73, 0.785);
+        if (bXiangshan > 0) {
+          boardwalkZone = 'boardwalk';
+          boardwalkBlend = bXiangshan;
+        } else if (bItaThao > 0) {
+          boardwalkZone = 'itathao_pier';
+          boardwalkBlend = bItaThao;
+        } else if (bNineFrogs > 0) {
+          boardwalkZone = 'nine_frogs_deck';
+          boardwalkBlend = bNineFrogs;
+        }
+      }
+
+      // Warm wooden lakeside lanterns along piers & over-water boardwalk outer rail
+      if (boardwalkBlend > 0.85 && i > 8 && i < finishIndex - 6) {
+        const lanternStep = boardwalkZone === 'shuishe_pier' || boardwalkZone === 'itathao_pier' ? 14 : 24;
+        if (i % lanternStep === 4) {
+          const deckExtra = boardwalkZone === 'shuishe_pier' || boardwalkZone === 'itathao_pier' ? 0.54 : 0.42;
+          props.push({
+            kind: 'lakeside_lantern',
+            side: 1,
+            offset: 1.08 + deckExtra * boardwalkBlend,
+            scale: 0.95,
+          });
+        }
+      }
+
+      // Gently bobbing tour boats & wooden canoes docked along Shuishe Pier, Ita Thao Pier, and calm lake bays
+      if (i > 10 && i < finishIndex - 8) {
+        if (
+          (boardwalkZone === 'shuishe_pier' && i % 16 === 6) ||
+          (boardwalkZone === 'itathao_pier' && i % 18 === 8)
+        ) {
+          props.push({
+            kind: 'lake_boat',
+            side: 1,
+            offset: 2.15 + (i % 3) * 0.24,
+            scale: 0.95 + (i % 2) * 0.14,
+            label: i % 32 === 6 ? 'tour' : 'canoe',
+          });
+        } else if (boardwalkZone === 'boardwalk' && i % 46 === 20) {
+          props.push({
+            kind: 'lake_boat',
+            side: 1,
+            offset: 2.6 + rng() * 0.6,
+            scale: 0.82 + rng() * 0.18,
+            label: 'canoe',
+          });
+        } else if (boardwalkZone === 'none' && i % 85 === 30) {
+          props.push({
+            kind: 'lake_boat',
+            side: 1,
+            offset: 2.8 + rng() * 0.8,
+            scale: 0.85 + rng() * 0.2,
+            label: 'tour',
+          });
+        }
+      }
+    }
 
     // Inject custom route landmark / lighthouse / supply station
     const lm = landmarkMap.get(i);
@@ -316,20 +803,43 @@ export function buildRoadForRoute(
       }
     }
 
-    // Start, Lap Gates & Finish landmarks
+      if (style === 'sun_moon_lake' && i < finishIndex) {
+        const lapIdxLocal = i % lapSegs;
+        const sprintStartSeg = Math.floor(0.08 * lapSegs);
+        const sprintEndSeg = Math.floor(0.18 * lapSegs);
+        if (lapIdxLocal === sprintStartSeg) {
+          props.push({
+            kind: 'sprint_gate_start',
+            side: 0,
+            offset: 0,
+            label: '⚡ 水社段衝刺王・計時起點',
+            subLabel: 'SPRINT START',
+          });
+        } else if (lapIdxLocal === sprintEndSeg) {
+          props.push({
+            kind: 'sprint_gate_finish',
+            side: 0,
+            offset: 0,
+            label: '👑 水社段衝刺王・計時終點',
+            subLabel: 'SPRINT FINISH',
+          });
+        }
+      }
+
+      // Start, Lap Gates & Finish landmarks
     if (i === 6) {
       props.push({
         kind: 'arch_start',
         side: 0,
         offset: 0,
-        label: isLapLoop ? `向山環潭起點・第 1/${totalLaps} 圈` : `${route.highwayCode} ${route.name}`,
+        label: isLapLoop ? `水社碼頭起點・第 1/${totalLaps} 圈` : `${route.highwayCode} ${route.name}`,
       });
     }
     if (style === 'wuling' && i === 12) {
       props.push({
         kind: 'geo_center_monument',
         side: 1,
-        offset: 1.32,
+        offset: 1.38,
         label: '台灣地理中心碑',
         subLabel: `埔里起點 ${route.elevationStartM}m`,
       });
@@ -378,188 +888,257 @@ export function buildRoadForRoute(
       }
     }
 
-    // Authentic Taiwan highway milepost signs (using real_distance_km!)
-    const routeMileStep = style === 'route_139' ? 42 : milepostStep;
-    if (i > 12 && i < finishIndex - 20 && i % routeMileStep === 14 && !isBridge && !lm) {
-      const kmMark = ((i / finishIndex) * route.realDistanceKm * totalLaps).toFixed(1);
-      const elevM = Math.round(route.elevationStartM + (route.elevationPeakM - route.elevationStartM) * pct);
-      props.push({
-        kind: 'milepost',
-        side: 1,
-        offset: 1.24,
-        label: `${kmMark}K`,
-        subLabel: style === 'wuling' || style === 'fengguizui' ? `${elevM}m` : undefined,
-        highwayType: route.highwayType,
-        highwayCode: route.highwayCode,
-      });
+    // Authentic Taiwan highway milepost signs (varied spacing, alternating sides on inland roads)
+    if (i >= nextMileIdx && i < finishIndex - 20 && !isBridge && !lm) {
+      let mSide: -1 | 1 = 1;
+      if (rightHasWater) mSide = -1;
+      else if (leftHasWater) mSide = 1;
+      else {
+        // Mostly right side like real Taiwan roads, alternating occasionally to left for natural rhythm
+        mSide = mileSideToggle % 3 === 0 ? -1 : 1;
+        mileSideToggle++;
+      }
+      if (!isInClearZone(i, mSide)) {
+        const kmMark = ((i / finishIndex) * route.realDistanceKm * totalLaps).toFixed(1);
+        const elevM = Math.round(route.elevationStartM + (route.elevationPeakM - route.elevationStartM) * pct);
+        props.push({
+          kind: 'milepost',
+          side: mSide,
+          offset: 1.24 + rng() * 0.08,
+          scale: 0.92 + rng() * 0.16,
+          label: `${kmMark}K`,
+          subLabel: style === 'wuling' || style === 'fengguizui' ? `${elevM}m` : undefined,
+          highwayType: route.highwayType,
+          highwayCode: route.highwayCode,
+        });
+      }
+      nextMileIdx = i + Math.max(26, Math.round(baseMileStep * (0.78 + rng() * 0.44)));
     }
 
     // Taiwan yellow diamond curve warning sign before sharp curves
-    if (i > 20 && i < finishIndex - 20 && i % 36 === 0 && !isBridge && !lm) {
+    if (i >= nextCurveSignIdx && i < finishIndex - 20 && !isBridge && !lm) {
       const aheadCurve = i + 12 < totalSegs ? curves[i + 12] : 0;
-      if (Math.abs(aheadCurve) > 3.2 && Math.abs(curves[i]) < 2.2) {
-        const outerSide: -1 | 1 = aheadCurve > 0 ? -1 : 1;
-        props.push({
-          kind: 'curve_sign',
-          side: outerSide,
-          offset: 1.22,
-          label: aheadCurve > 0 ? 'R' : 'L',
-        });
+      if (Math.abs(aheadCurve) > 2.8 && Math.abs(curves[i]) < 2.2) {
+        let outerSide: -1 | 1 = aheadCurve > 0 ? -1 : 1;
+        if (outerSide === -1 && leftHasWater) outerSide = 1;
+        if (outerSide === 1 && rightHasWater) outerSide = -1;
+        if (!isInClearZone(i, outerSide)) {
+          props.push({
+            kind: 'curve_sign',
+            side: outerSide,
+            offset: 1.24 + rng() * 0.06,
+            scale: 0.92 + rng() * 0.14,
+            label: aheadCurve > 0 ? 'R' : 'L',
+          });
+          nextCurveSignIdx = i + 30 + Math.floor(rng() * 18);
+        }
       }
     }
 
-    // Taiwanese 24H convenience store (綠白招牌超商) at early landmark, checkpoints & route milestones
-    const storeInterval = style === 'route_139' ? 150 : Math.max(155, Math.floor(finishIndex / 5));
-    const storeMatch =
-      !isBridge &&
-      i > 20 &&
-      i < finishIndex - 30 &&
-      ((lm && lm.kind === 'supply_station') ||
-        (style === 'route_139' && i === 38) ||
-        (!lm && i % storeInterval === 95));
-    const nearStore =
-      storeMatch ||
-      (style === 'route_139' && i >= 32 && i <= 44) ||
-      (!lm && Math.abs((i % storeInterval) - 95) <= 6);
-
-    // Taiwanese convex road mirror (反射鏡) at winding mountain/139 corners (including early bends on 139)
-    const mirrorMatch =
-      !nearStore &&
-      (style === 'route_139'
-        ? i > 14 && i < finishIndex - 20 && (i % 34 === 16 || i === 18) && !isBridge && !lm
-        : i > 24 && i < finishIndex - 24 && i % 44 === 16 && !isBridge && !lm && Math.abs(curves[i]) > 2.2);
-    if (mirrorMatch) {
-      const outerSide: -1 | 1 = style === 'route_139' ? -1 : curves[i] > 0 ? -1 : 1;
-      props.push({
-        kind: 'convex_mirror',
-        side: outerSide,
-        offset: 1.24,
-      });
-    }
-
-    if (storeMatch) {
-      const storeSide: -1 | 1 =
-        style === 'route_139'
-          ? -1
-          : style === 'coast_west' || style === 'tour_620'
-            ? 1
-            : style === 'sun_moon_lake' || style === 'coast_north'
-              ? -1
-              : i % 2 === 0
-                ? 1
-                : -1;
+    // Taiwanese 24H convenience store (參考實景台式騎樓超商) cleanly grounded with clear zone around it
+    const storeSide = storeIndices.get(i);
+    if (storeSide && !isBridge) {
       props.push({
         kind: 'convenience_store',
         side: storeSide,
-        offset: 1.16,
-        label: '24H 超商',
+        offset: 1.24,
+        scale: 0.96 + rng() * 0.06,
+        label: '24H 補給',
       });
     }
 
-    // Taiwanese concrete utility poles with yellow/black warning stripes & sagging power lines
-    const poleStep = style === 'route_139' ? 22 : 34;
-    if (!isBridge && !nearStore && i > 10 && i < finishIndex - 18 && i % poleStep === 12 && !lm) {
-      const poleSide: -1 | 1 =
-        style === 'route_139'
-          ? -1
-          : style === 'coast_west' || style === 'tour_620'
-            ? 1
-            : style === 'sun_moon_lake' || style === 'coast_north'
-              ? -1
-              : 1;
-      props.push({
-        kind: 'utility_pole',
-        side: poleSide,
-        offset: 1.32,
-      });
+    // Taiwanese roadside architectural scenery (牌樓, 鐵皮屋商街, 廟宇, 木屋咖啡廳)
+    const sceneryProp = sceneryBuildingMap.get(i);
+    if (sceneryProp && !isBridge) {
+      props.push(sceneryProp);
     }
 
-    // Coastal concrete tetrapods (消波塊) lining seawalls on Taiwan coastal routes
-    if (
-      !isBridge &&
-      i > 12 &&
-      i < finishIndex - 12 &&
-      i % 14 === 0 &&
-      (style === 'coast_west' ||
-        style === 'coast_north' ||
-        (style === 'tour_620' && (pct < 0.36 || (pct >= 0.55 && pct < 0.8))))
-    ) {
+    // Iconic Taiwanese roadside photo landmarks & scenic viewpoints (拍照打卡地標與觀景台)
+    const photoProp = photoPropMap.get(i);
+    if (photoProp && !isBridge) {
+      props.push(photoProp);
+    }
+
+    // Taiwanese convex road mirror (反射鏡) at winding mountain/139 corners with natural spacing & outer-bend placement
+    if (i >= nextMirrorIdx && i < finishIndex - 22 && !isBridge && !lm) {
+      const curCurve = curves[i];
+      const shouldPlaceMirror =
+        style === 'route_139' || style === 'fengguizui' || style === 'zhongliao'
+          ? Math.abs(curCurve) > 0.6 || i === 18 || rng() < 0.55
+          : Math.abs(curCurve) > 1.8;
+      if (shouldPlaceMirror) {
+        let mSide: -1 | 1 = curCurve > 0.2 ? -1 : curCurve < -0.2 ? 1 : (i % 2 === 0 ? -1 : 1);
+        if (mSide === -1 && leftHasWater) mSide = 1;
+        if (mSide === 1 && rightHasWater) mSide = -1;
+        if (!isInClearZone(i, mSide)) {
+          props.push({
+            kind: 'convex_mirror',
+            side: mSide,
+            offset: 1.24 + rng() * 0.08,
+            scale: 0.88 + rng() * 0.2,
+          });
+        }
+        const mirrorBase = style === 'route_139' ? 36 : 46;
+        nextMirrorIdx = i + Math.round(mirrorBase * (0.72 + rng() * 0.56));
+      } else {
+        nextMirrorIdx = i + 8;
+      }
+    }
+
+    // Taiwanese concrete utility poles with natural varied spacing & periodic side alternation
+    const poleStep = style === 'route_139' ? 28 : 38;
+    if (i >= nextPoleIdx && !isBridge && i > 10 && i < finishIndex - 18 && !lm) {
+      let poleSide: -1 | 1;
+      if (leftHasWater) poleSide = 1;
+      else if (rightHasWater) poleSide = -1;
+      else {
+        // Keep a coherent run of 3-5 poles on one side (so power lines string naturally), then cross to the other side
+        poleSide = poleSideToggle === -1 ? -1 : 1;
+        poleRunCount++;
+        if (poleRunCount >= 4) {
+          poleRunCount = 0;
+          poleSideToggle = -poleSideToggle;
+        }
+      }
+      if (!isInClearZone(i, poleSide)) {
+        props.push({
+          kind: 'utility_pole',
+          side: poleSide,
+          offset: 1.32 + rng() * 0.08,
+          scale: 0.92 + rng() * 0.14,
+        });
+      }
+      nextPoleIdx = i + Math.max(18, Math.round(poleStep * (0.76 + rng() * 0.48)));
+    }
+
+    // Coastal concrete tetrapods (消波塊) lining seawalls on Taiwan coastal routes with organic clusters
+    if (!isBridge && isCoastSeg && i >= nextTetrapodIdx && i < finishIndex - 12) {
       const oceanSide: -1 | 1 = style === 'coast_north' ? 1 : -1;
       props.push({
         kind: 'tetrapod',
         side: oceanSide,
-        offset: 1.26,
+        offset: 1.26 + rng() * 0.14,
+        scale: 0.85 + rng() * 0.34,
       });
+      nextTetrapodIdx = i + 8 + Math.floor(rng() * 10);
     }
 
-    // Route-specific roadside scenery props
+    // Coastal wind turbines (風力發電風車) along ocean/levee side on coastal highways
+    if (!isBridge && isCoastSeg && i >= nextTurbineIdx && i < finishIndex - 20) {
+      const oceanSide: -1 | 1 = style === 'coast_north' ? 1 : -1;
+      props.push({
+        kind: 'wind_turbine',
+        side: oceanSide,
+        offset: 1.85 + rng() * 0.55,
+        scale: 0.88 + rng() * 0.24,
+      });
+      nextTurbineIdx = i + 26 + Math.floor(rng() * 20);
+    }
+
+    // Route-specific roadside scenery props (trees, green tunnel, rural palms)
     if (!isBridge && i !== finishIndex && i !== 6) {
-      if (isGreenTunnel && i % 5 === 0) {
-        props.push({ kind: 'green_tunnel', side: 0, offset: 0 });
-      } else if (style === 'sun_moon_lake') {
-        if (i % 6 === 0 && rng() < 0.86) {
+      if (isGreenTunnel) {
+        if (i % 6 === 0 && !isInClearZone(i, -1) && !isInClearZone(i, 1)) {
           props.push({
-            kind: rng() < 0.55 ? 'pine' : 'palm',
-            side: -1,
-            offset: 1.38 + rng() * 0.55,
+            kind: 'green_tunnel',
+            side: 0,
+            offset: 0,
+            scale: 0.92 + rng() * 0.16,
           });
-        }
-      } else if (style === 'coast_west' || style === 'coast_north') {
-        const oceanSide: -1 | 1 = style === 'coast_west' ? -1 : 1;
-        const inlandSide: -1 | 1 = oceanSide === -1 ? 1 : -1;
-        if (i % 34 === 12) {
-          props.push({
-            kind: 'wind_turbine',
-            side: oceanSide,
-            offset: 1.85 + rng() * 0.45,
-          });
-        }
-        if (i % 7 === 0 && rng() < 0.78) {
-          props.push({
-            kind: 'palm',
-            side: inlandSide,
-            offset: 1.36 + rng() * 0.6,
-          });
-        }
-      } else if (style === 'wuling') {
-        if (pct < 0.42 && i % 6 === 0) {
-          if (rng() < 0.85) props.push({ kind: 'pine', side: -1, offset: 1.36 + rng() * 0.6 });
-          if (rng() < 0.85) props.push({ kind: 'pine', side: 1, offset: 1.36 + rng() * 0.6 });
-        } else if (pct < 0.7 && i % 10 === 0) {
-          if (rng() < 0.45) props.push({ kind: 'pine', side: -1, offset: 1.45 + rng() * 0.7 });
-          if (rng() < 0.35) props.push({ kind: 'pine', side: 1, offset: 1.55 + rng() * 0.7 });
-        }
-      } else if (style === 'zhongliao') {
-        if (i % 5 === 0) {
-          const pickRural = (): 'betel_palm' | 'banana_tree' | 'palm' => {
-            const r = rng();
-            if (r < 0.45) return 'betel_palm';
-            if (r < 0.82) return 'banana_tree';
-            return 'palm';
-          };
-          if (rng() < 0.82) props.push({ kind: pickRural(), side: -1, offset: 1.32 + rng() * 0.55 });
-          if (rng() < 0.82) props.push({ kind: pickRural(), side: 1, offset: 1.32 + rng() * 0.55 });
-        }
-      } else if (style === 'tour_620') {
-        if (pct < 0.36 || (pct >= 0.55 && pct < 0.8)) {
-          if (i % 38 === 10) props.push({ kind: 'wind_turbine', side: -1, offset: 1.9 });
-          if (i % 8 === 0 && rng() < 0.72) props.push({ kind: 'palm', side: 1, offset: 1.4 + rng() * 0.5 });
-        } else {
-          if (i % 7 === 0) {
-            if (rng() < 0.7) props.push({ kind: 'pine', side: -1, offset: 1.4 + rng() * 0.6 });
-            if (rng() < 0.7) props.push({ kind: 'pine', side: 1, offset: 1.4 + rng() * 0.6 });
-          }
         }
       } else {
-        if (i % 6 === 0) {
-          const pickTree = (): 'palm' | 'pine' => {
-            if (route.propStyle === 'palm') return 'palm';
-            if (route.propStyle === 'pine') return 'pine';
-            return rng() < 0.4 ? 'palm' : 'pine';
-          };
-          const density = style === 'route_139' ? 0.58 : 0.86;
-          if (rng() < density && !(nearStore && style === 'route_139')) props.push({ kind: pickTree(), side: -1, offset: 1.38 + rng() * 0.65 });
-          if (rng() < density) props.push({ kind: pickTree(), side: 1, offset: 1.38 + rng() * 0.65 });
+        // Independent left & right tree/flora cursors so left and right sides never look mirrored/robotic
+        const pickTreeKind = ():
+          | 'palm'
+          | 'pine'
+          | 'betel_palm'
+          | 'banana_tree'
+          | 'taiwan_hemlock'
+          | 'yushan_bamboo'
+          | 'alpine_rhododendron' => {
+          if (style === 'zhongliao') {
+            const r = rng();
+            if (r < 0.44) return 'betel_palm';
+            if (r < 0.8) return 'banana_tree';
+            return 'palm';
+          }
+          if (style === 'sun_moon_lake') return rng() < 0.58 ? 'pine' : 'palm';
+          if (style === 'coast_west' || style === 'coast_north') return 'palm';
+          if (style === 'wuling') {
+            // Altitude-zoned Taiwan alpine flora:
+            // < 40% (~1400m): mountain pine
+            // 40%–65% (~1400–2100m): 台灣鐵杉 (Taiwan Hemlock) + pine
+            // 65%–82% (~2100–2780m): 台灣鐵杉 thinning into 玉山箭竹草原 & 高山杜鵑
+            // >= 82% (>2780m, 鳶峰→昆陽→武嶺 3275m): treeless alpine tundra with 玉山箭竹 & 高山杜鵑
+            const r = rng();
+            if (pct < 0.4) return r < 0.22 ? 'taiwan_hemlock' : 'pine';
+            if (pct < 0.65) {
+              if (r < 0.58) return 'taiwan_hemlock';
+              if (r < 0.82) return 'pine';
+              return 'yushan_bamboo';
+            }
+            if (pct < 0.82) {
+              if (r < 0.34) return 'taiwan_hemlock';
+              if (r < 0.74) return 'yushan_bamboo';
+              return 'alpine_rhododendron';
+            }
+            // High-alpine tundra (>2780m): Yushan dwarf bamboo & blooming Alpine Rhododendron
+            return r < 0.64 ? 'yushan_bamboo' : 'alpine_rhododendron';
+          }
+          if (style === 'tour_620') return isCoastSeg ? 'palm' : 'pine';
+          if (route.propStyle === 'palm') return 'palm';
+          if (route.propStyle === 'pine') return 'pine';
+          return rng() < 0.38 ? 'palm' : 'pine';
+        };
+
+        const allowTreeAtPct = (side: -1 | 1): boolean => {
+          if (side === -1 && leftHasWater) return false;
+          if (side === 1 && rightHasWater) return false;
+          if (isInClearZone(i, side)) return false;
+          return true;
+        };
+
+        const treeStepBase =
+          style === 'wuling' && pct >= 0.65
+            ? 7
+            : style === 'wuling' && pct >= 0.42
+              ? 9
+              : style === 'route_139'
+                ? 6
+                : style === 'zhongliao'
+                  ? 5
+                  : isCoastSeg
+                    ? 8
+                    : 7;
+
+        const wulingSpawnChance = style === 'wuling' && pct >= 0.42 ? 0.72 : 0.85;
+
+        if (i >= nextTreeLeftIdx) {
+          if (allowTreeAtPct(-1) && rng() < wulingSpawnChance) {
+            const kind = pickTreeKind();
+            const isLowFlora = kind === 'yushan_bamboo' || kind === 'alpine_rhododendron';
+            props.push({
+              kind,
+              side: -1,
+              offset: isLowFlora ? 1.3 + rng() * 0.65 : 1.44 + rng() * 0.72,
+              scale: 0.84 + rng() * 0.34,
+            });
+          }
+          nextTreeLeftIdx = i + Math.max(3, Math.round(treeStepBase * (0.65 + rng() * 0.75)));
+        }
+
+        if (i >= nextTreeRightIdx) {
+          if (allowTreeAtPct(1) && rng() < (style === 'wuling' && pct >= 0.62 ? 0.6 : wulingSpawnChance)) {
+            const kind = pickTreeKind();
+            const isLowFlora = kind === 'yushan_bamboo' || kind === 'alpine_rhododendron';
+            props.push({
+              kind,
+              side: 1,
+              offset: isLowFlora ? 1.3 + rng() * 0.65 : 1.44 + rng() * 0.72,
+              scale: 0.84 + rng() * 0.34,
+            });
+          }
+          nextTreeRightIdx = i + Math.max(3, Math.round(treeStepBase * (0.65 + rng() * 0.75)));
         }
       }
     }
@@ -576,6 +1155,8 @@ export function buildRoadForRoute(
       isCheckered: i === 6 || i === finishIndex || i === finishIndex + 1,
       isBridge,
       isGreenTunnel,
+      boardwalkZone: boardwalkZone !== 'none' ? boardwalkZone : undefined,
+      boardwalkBlend: boardwalkBlend > 0.001 ? boardwalkBlend : undefined,
       asphaltMark,
       trackSegmentOrder: span.spec.order,
       trackSegmentEvent: span.spec.event,
@@ -855,6 +1436,7 @@ export function buildRoadForRoute(
     segmentSpans,
     items,
     npcs,
+    photoSpots,
     minimapPoints,
     trackLength: finishZ,
     lapLength: lapSegs * SEGMENT_LENGTH,

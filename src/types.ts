@@ -87,6 +87,8 @@ export interface CharacterDef {
   accentColor: string;
   spriteFilter: string;
   useClimberSprite?: boolean;
+  riderBaseSpriteKey?: string;
+  riderSprintSpriteKey?: string;
   visualProfile: CharacterVisualProfile;
   stats: CharacterStats;
   physics: CharacterPhysicsSpec;
@@ -212,31 +214,83 @@ export interface RouteDef {
 export type BikeBrandId = 'jiefeng' | 'meili' | 'gongxue' | 'legend';
 export type WheelBrandId = 'shiman' | 'dtsw' | 'campa';
 export type PaintFinishId = 'glossy' | 'matte' | 'chameleon';
+export type PaintPatternId =
+  | 'solid'
+  | 'racing_stripes'
+  | 'aero_gradient'
+  | 'mountain_contour'
+  | 'ocean_wave';
 export type PaintColorId =
   | 'aurora_white'
   | 'racing_red'
   | 'sky_celeste'
   | 'obsidian_black'
   | 'sunset_volt';
+export type StickerSlotId = 'top_tube' | 'down_tube' | 'seat_tube';
+export type StickerId =
+  | 'none'
+  | 'tw_bear'
+  | 'boba_tea'
+  | 'slippers'
+  | 'tw_island'
+  | 'route_139'
+  | 'mango_ice'
+  | 'pingan_charm'
+  | 'wuling_badge';
+export type StickerScaleId = 'sm' | 'md' | 'lg';
 export type RiderMood = 'normal' | 'sprint' | 'draft' | 'bonk';
+
+export interface PaintPatternDef {
+  id: PaintPatternId;
+  name: string;
+  enLabel: string;
+  description: string;
+  cost: number;
+}
+
+export interface StickerDef {
+  id: Exclude<StickerId, 'none'>;
+  name: string;
+  tag: string;
+  cost: number;
+  accentHex: string;
+}
+
+export interface BikeStickerSlotConfig {
+  stickerId: StickerId;
+  scale: StickerScaleId;
+  flipX: boolean;
+}
+
+export type BikeStickersConfig = Record<StickerSlotId, BikeStickerSlotConfig>;
+
+export type FrameTubeProfile = 'alloy_round' | 'carbon_semi' | 'climb_sl' | 'aero_pro';
+export type RotorStyle = 'steel' | 'cooling' | 'pro_dark';
 
 export interface BikeCatalogItem {
   id: string;
   brandId: BikeBrandId;
   brandName: string;
+  modelCode: string;
   tier: 1 | 2 | 3 | 4;
   tierLabel: string;
   specialty: 'balanced' | 'climb' | 'aero' | 'legend';
+  tubeProfile: FrameTubeProfile;
+  routingLabel: string;
+  recommendedRouteLabel: string;
   name: string;
   brandNote: string;
   cost: number;
-  bikeWeightKg: number;      // Exact bike weight: 9.5, 7.8, 6.8 kg
+  bikeWeightKg: number;      // Exact bike weight: ~9.6-9.9 (T1), ~7.9-8.1 (T2), ~6.8-7.1 (T3)
   aeroDragReduction: number; // Fractional CdA reduction e.g. 0.08 = -8%
   climbBonus: number;
   burstBonus: number;
   staminaEfficiency: number;
+  crosswindStability: number; // 0-100 stability rating
   isAeroLegend?: boolean;
   previewImage?: string;
+  previewFilter?: string;
+  drivetrainLabel?: string;
   accentColor: string;
 }
 
@@ -247,15 +301,22 @@ export interface WheelCatalogItem {
   tier: 1 | 2 | 3;
   tierLabel: string;
   specialty: 'balanced' | 'climb' | 'aero';
+  rimDepthMm: number;        // e.g. 24-28 shallow alloy, 33-36 climb carbon, 50-62 deep aero carbon
+  rotorStyle: RotorStyle;
+  cassetteRange: string;
+  crosswindStability: number; // 0-100 (shallow = higher stability, deep aero = lower stability)
+  recommendedRouteLabel: string;
   name: string;
   brandNote: string;
   cost: number;
-  wheelWeightKg: number;     // ~1.8kg starter -> 1.5kg -> 1.32/1.45kg
+  wheelWeightKg: number;     // ~1.8kg starter -> 1.5kg -> 1.31/1.45kg
   weightReductionKg: number; // 0, 0.3, 0.48/0.35
   aeroDragReduction: number; // 0, 0.03, 0.035/0.06
   sprintBurstBonus: number;  // +0.15 (+15%) for climbing lightweight tier 3
   ratchetTier: 1 | 2 | 3;    // Freehub ratchet crispness & loudness tier
   ratchetPitchHz: number;
+  previewImage?: string;
+  previewFilter?: string;
   accentColor: string;
 }
 
@@ -301,6 +362,31 @@ export interface MedalRecord {
   earnedAt: number;
 }
 
+export interface SprintLeaderboardEntry {
+  id: string;
+  name: string;
+  characterId?: CharacterId;
+  isPlayer: boolean;
+  timeSec: number;
+  peakSpeedKmh: number;
+  avgSpeedKmh: number;
+  recordedAt: number;
+}
+
+export interface SprintChallengeSummary {
+  segmentName: string;
+  timeSec: number;
+  targetTimeSec: number;
+  peakSpeedKmh: number;
+  avgSpeedKmh: number;
+  rank: number;
+  totalEntries: number;
+  beatTarget: boolean;
+  isNewRecord: boolean;
+  bonusCoins: number;
+  badgeTitle: string;
+}
+
 export interface SaveData {
   schemaVersion: number;
   coins: number;
@@ -313,11 +399,19 @@ export interface SaveData {
   paintColorId: PaintColorId;
   paintFinishId: PaintFinishId;
   ownedFinishes: PaintFinishId[];
+  paintPatternId: PaintPatternId;
+  ownedPatterns: PaintPatternId[];
+  bikeStickers: BikeStickersConfig;
+  ownedStickers: Array<Exclude<StickerId, 'none'>>;
   selectedCharId: CharacterId;
   selectedRouteId: string;
   medals: Record<string, MedalRecord>;
+  shuisheSprintLeaderboard: SprintLeaderboardEntry[];
+  shuisheSprintBestSec: number | null;
+  shuisheSprintBadgeEarned: boolean;
   muted: boolean;
   totalRaces: number;
+  discoveredLandmarks: string[];
   trainingBoosts?: Partial<Record<CharacterId, CharacterTrainingBoost>>;
 }
 
@@ -379,6 +473,38 @@ export interface RoadItem {
   collected: boolean;
 }
 
+export type PhotoLandmarkKind =
+  | 'photo_wuling_deck'
+  | 'photo_fengguizui_deck'
+  | 'photo_baguashan_deck'
+  | 'photo_coastal_lighthouse'
+  | 'photo_sunmoon_deck'
+  | 'photo_mushroom_pavilion';
+
+export interface PhotoSpotInstance {
+  id: string;
+  routeId: string;
+  kind: PhotoLandmarkKind;
+  name: string;
+  subLabel: string;
+  segmentIndex: number;
+  z: number;
+  side: -1 | 1;
+  coinReward: number;
+  checkedIn: boolean;
+}
+
+export interface PhotoCheckInFx {
+  spotId: string;
+  name: string;
+  subLabel: string;
+  coinReward: number;
+  isNewDiscovery: boolean;
+  side: -1 | 1;
+  timer: number;
+  maxTimer: number;
+}
+
 export interface RoadsideProp {
   kind:
     | 'palm'
@@ -386,6 +512,8 @@ export interface RoadsideProp {
     | 'milepost'
     | 'arch_start'
     | 'arch_finish'
+    | 'sprint_gate_start'
+    | 'sprint_gate_finish'
     | 'wuling_summit'
     | 'fengguizui_pavilion'
     | 'wind_turbine'
@@ -400,16 +528,42 @@ export interface RoadsideProp {
     | 'fengshan_temple'
     | 'cycling_cafe'
     | 'convenience_store'
+    | 'temple_archway'
+    | 'roadside_shops'
+    | 'taiwan_temple'
+    | 'mountain_cafe'
     | 'utility_pole'
     | 'convex_mirror'
-    | 'tetrapod';
+    | 'tetrapod'
+    | 'shuishe_pier'
+    | 'lake_boat'
+    | 'xiangshan_center'
+    | 'xuanguang_temple'
+    | 'itathao_pier'
+    | 'nine_frogs'
+    | 'wenwu_temple'
+    | 'lakeside_lantern'
+    | 'taiwan_hemlock'
+    | 'yushan_bamboo'
+    | 'alpine_rhododendron'
+    | 'elevation_sign'
+    | PhotoLandmarkKind;
   side: -1 | 1 | 0; // 0 for centered arch/tunnel
   offset: number;   // road width multiple e.g. 1.35
+  scale?: number;   // deterministic size variation multiplier (e.g. 0.85..1.18)
   label?: string;
   subLabel?: string;
+  photoSpotId?: string;
   highwayType?: HighwayType;
   highwayCode?: string;
 }
+
+export type BoardwalkZone =
+  | 'none'
+  | 'shuishe_pier'
+  | 'boardwalk'
+  | 'itathao_pier'
+  | 'nine_frogs_deck';
 
 export interface RoadSegment {
   index: number;
@@ -423,6 +577,8 @@ export interface RoadSegment {
   isCheckered?: boolean;
   isBridge?: boolean;
   isGreenTunnel?: boolean;
+  boardwalkZone?: BoardwalkZone;
+  boardwalkBlend?: number; // 0..1 smooth transition width for lakeside wooden boardwalk / pier
   asphaltMark?: 'slow' | 'bike';
   trackSegmentOrder?: number;
   trackSegmentEvent?: TrackSegmentEvent;
@@ -508,6 +664,10 @@ export interface RaceResult {
   wheelName?: string;
   characterId?: CharacterId;
   characterName?: string;
+  sprintSummary?: SprintChallengeSummary;
+  photoSpotsChecked?: number;
+  photoSpotsTotal?: number;
+  photoSpotNames?: string[];
 }
 
 export interface InputState {
@@ -581,6 +741,15 @@ export interface GameHandle {
     selectedRoute: string;
     frameLevel: number;
     wheelLevel: number;
+    selectedBikeId: string;
+    selectedWheelId: string;
+    paintColorId: PaintColorId;
+    paintFinishId: PaintFinishId;
+    paintPatternId: PaintPatternId;
+    bikeStickers: BikeStickersConfig;
+    sprintSegmentActive: boolean;
+    sprintSegmentTimeSec: number;
+    sprintBestSec: number | null;
     podiumPopCount: number;
     powerWatts: number;
     cadenceRpm: number;
@@ -590,6 +759,8 @@ export interface GameHandle {
     rearTeeth: number;
     airDensityRho: number;
     altitudeM: number;
+    ambientTempC: number;
+    coldStress: number;
     shiftRecommendation: ShiftRecommendation;
     debugOpen: boolean;
     // Stage 3: 3A Game Feel telemetry
@@ -601,6 +772,9 @@ export interface GameHandle {
     standingBlend: number;
     draftStanceBlend: number;
     redZoneAudioActive: boolean;
+    photoSpotsChecked: number;
+    photoSpotsTotal: number;
+    discoveredLandmarksCount: number;
   };
   tuning: TuningConfig;
   resetTuning(): void;
@@ -614,6 +788,8 @@ export interface GameHandle {
   resume(): void;
   startRace(routeId?: string): void;
   openModal(modal: ModalKind): void;
+  startVictoryParade(rank?: number): void;
+  waveParade(): void;
   goToPodium(): void;
   popChampagne(): void;
   fillUltimate(): void;

@@ -65,6 +65,116 @@ export const BGM_TRACKS: Record<BgmSlotId, BgmTrackSlot> = {
 
 export type BgmKind = 'none' | 'opening' | 'ride' | 'alpine' | 'victory';
 
+export interface CharacterVoiceProfile {
+  accentLabel: string;
+  speechRate: number;
+  speechPitch: number;
+  playbackRate: number;
+  basePitchHz: number;
+  oscType: OscillatorType;
+  formantShift: number;
+  selectFallback: string;
+  overtakeFallback: string;
+  bumpFallback: string;
+  passedFallback: string;
+}
+
+export const CHARACTER_VOICE_PROFILES: Record<CharacterId, CharacterVoiceProfile> = {
+  zhan: {
+    accentLabel: '台中熱情大叔台語',
+    speechRate: 1.06,
+    speechPitch: 0.88,
+    playbackRate: 1.0,
+    basePitchHz: 138,
+    oscType: 'sawtooth',
+    formantShift: 0.94,
+    selectFallback: '少年仔，這趟交予大叔帶頭，穩穩仔騎就贏矣！',
+    overtakeFallback: '歹勢喔！大叔先走一步，緊催落去！',
+    bumpFallback: '喂喂喂！毋通貼遐近，借過一下啦！',
+    passedFallback: '喔！有夠緊喔！莫走，大叔馬上追轉來！',
+  },
+  qiu: {
+    accentLabel: '北部俐落破風台語',
+    speechRate: 1.28,
+    speechPitch: 1.08,
+    playbackRate: 1.02,
+    basePitchHz: 178,
+    oscType: 'sawtooth',
+    formantShift: 1.06,
+    selectFallback: '逆風算啥物？跟緊我的尾流，緊催落去！',
+    overtakeFallback: '閃開啦！我要過車囉，跟會著無？',
+    bumpFallback: '喂！毋通擋路啦，破風路線讓出來！',
+    passedFallback: '啥物？敢刷我的卡？看我隨追過你！',
+  },
+  jiji: {
+    accentLabel: '高雄渾厚霸氣台語',
+    speechRate: 1.12,
+    speechPitch: 0.74,
+    playbackRate: 0.98,
+    basePitchHz: 112,
+    oscType: 'sawtooth',
+    formantShift: 0.86,
+    selectFallback: '雙腳瓦數充飽矣！衝啊！莫落漆！',
+    overtakeFallback: '借過喔！攏總閃開，莫擋我的路！',
+    bumpFallback: '毋通擋路啦！撞著我你會飛去喔！',
+    passedFallback: '好膽莫走！看我重踩抽車刷轉來！',
+  },
+  kun: {
+    accentLabel: '南投山城沉穩台語',
+    speechRate: 0.98,
+    speechPitch: 0.96,
+    playbackRate: 1.0,
+    basePitchHz: 158,
+    oscType: 'triangle',
+    formantShift: 0.98,
+    selectFallback: '愈陡的坡，我愈愛！穩穩仔踩，直上武嶺！',
+    overtakeFallback: '這條山路我做主！先去山頂等你喔！',
+    bumpFallback: '小心喔！山路較狹，毋通擠過來！',
+    passedFallback: '平路予你贏，等一下上坡看我的！',
+  },
+  qi: {
+    accentLabel: '台南親切開朗台語',
+    speechRate: 1.14,
+    speechPitch: 1.04,
+    playbackRate: 1.0,
+    basePitchHz: 164,
+    oscType: 'triangle',
+    formantShift: 1.02,
+    selectFallback: '水壺補滿、免驚！穩穩仔騎就贏矣！',
+    overtakeFallback: '加油喔！我先去前面補給站等你啦！',
+    bumpFallback: '哇咧！緊閃一下，莫相碰喔！',
+    passedFallback: '騎遐緊會爆掉喔！長途看我的！',
+  },
+  lin: {
+    accentLabel: '俐落自信女將台語',
+    speechRate: 1.18,
+    speechPitch: 1.32,
+    playbackRate: 1.02,
+    basePitchHz: 246,
+    oscType: 'sawtooth',
+    formantShift: 1.16,
+    selectFallback: '風鏡戴好、切開氣流！這條路我穩贏的！',
+    overtakeFallback: '歹勢囉！我要過車矣，看會著我的車尾燈無？',
+    bumpFallback: '毋通擋線啦！閃開一下！',
+    passedFallback: '不錯喔！但是下一彎我就刷轉來！',
+  },
+  su: {
+    accentLabel: '活潑元氣高迴轉台語',
+    speechRate: 1.24,
+    speechPitch: 1.48,
+    playbackRate: 1.02,
+    basePitchHz: 282,
+    oscType: 'triangle',
+    formantShift: 1.24,
+    selectFallback: '嘿咻！跟上我的節奏，鬥陣衝啊，莫落漆喔！',
+    overtakeFallback: '嘻嘻！閃開啦，我要過車囉！拜拜！',
+    bumpFallback: '哎唷喂！毋通貼遐近啦！',
+    passedFallback: '喂！莫走遐緊啦！我馬上追上你！',
+  },
+};
+
+const ALL_CHAR_IDS: CharacterId[] = ['zhan', 'qiu', 'jiji', 'kun', 'qi', 'lin', 'su'];
+
 export class GameAudio {
   private mgr: AudioManager;
   private loaded = false;
@@ -197,22 +307,20 @@ export class GameAudio {
     if (this.loaded) return;
     this.loaded = true;
     try {
-      const res = await this.mgr.load({
+      const manifest: Record<string, string> = {
         [BGM_TRACKS.mainMenu.key]: BGM_TRACKS.mainMenu.url,
         [BGM_TRACKS.normalTrack.key]: BGM_TRACKS.normalTrack.url,
         [BGM_TRACKS.alpineBoss.key]: BGM_TRACKS.alpineBoss.url,
         bgm_victory: 'assets/audio/bgm_victory.mp3',
-        vo_ult_zhan: 'assets/audio/vo_ult_zhan.mp3',
-        vo_ult_qiu: 'assets/audio/vo_ult_qiu.mp3',
-        vo_ult_jiji: 'assets/audio/vo_ult_jiji.mp3',
-        vo_ult_kun: 'assets/audio/vo_ult_kun.mp3',
-        vo_ult_qi: 'assets/audio/vo_ult_qi.mp3',
-        vo_ult_lin: 'assets/audio/vo_ult_lin.mp3',
-        vo_ult_su: 'assets/audio/vo_ult_su.mp3',
-        vo_banter_overtake: 'assets/audio/vo_banter_overtake.mp3',
-        vo_banter_bump: 'assets/audio/vo_banter_bump.mp3',
-        vo_banter_passed: 'assets/audio/vo_banter_passed.mp3',
-      });
+      };
+      for (const id of ALL_CHAR_IDS) {
+        manifest[`vo_ult_${id}`] = `assets/audio/vo_ult_${id}.mp3`;
+        manifest[`vo_select_${id}`] = `assets/audio/vo_select_${id}.mp3`;
+        manifest[`vo_banter_overtake_${id}`] = `assets/audio/vo_banter_overtake_${id}.mp3`;
+        manifest[`vo_banter_bump_${id}`] = `assets/audio/vo_banter_bump_${id}.mp3`;
+        manifest[`vo_banter_passed_${id}`] = `assets/audio/vo_banter_passed_${id}.mp3`;
+      }
+      const res = await this.mgr.load(manifest);
       for (const k of res.loaded) {
         if (k.startsWith('vo_')) {
           this.loadedVoices.add(k);
@@ -1212,6 +1320,141 @@ export class GameAudio {
     this.synthTone(784, 1046, 0.16, 'triangle', 0.28, 0.14);
   }
 
+  /** Crisp hollow carbon-fiber lock-in snap + torque wrench click when equipping a frame */
+  public playCarbonSnap(): void {
+    if (this.mgr.isMuted()) return;
+    const ctx = this.mgr.context;
+    const out = this.mgr.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    // 1. Hollow carbon tube resonant thump (fast pitch-drop woody/carbon body)
+    this.synthTone(340, 128, 0.055, 'triangle', 0.3, 0);
+    this.synthTone(680, 290, 0.032, 'sine', 0.18, 0.006);
+
+    // 2. Crisp mechanical torque-lock snap transient
+    const buf = this.getOrCreateNoiseBuffer(ctx);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3400, now + 0.018);
+    bp.Q.value = 5.5;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now + 0.016);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.019);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.044);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now + 0.016, Math.random() * 1.1, 0.035);
+
+    // 3. Subtle spring-lock confirmation chime
+    this.synthTone(1180, 1480, 0.05, 'triangle', 0.14, 0.03);
+  }
+
+  /** Crisp derailleur / cassette indexing click when hovering/swapping parts & finishes */
+  public playDerailleurClick(bright = false): void {
+    if (this.mgr.isMuted()) return;
+    const ctx = this.mgr.context;
+    const out = this.mgr.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const buf = this.getOrCreateNoiseBuffer(ctx);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(bright ? 4800 : 3950, now);
+    bp.Q.value = 7.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.0015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now, Math.random() * 1.2, 0.024);
+
+    // Metallic pawl snap
+    this.synthTone(bright ? 2650 : 2100, bright ? 1320 : 980, 0.016, 'triangle', 0.14, 0);
+    this.synthTone(bright ? 1420 : 1080, bright ? 1760 : 880, 0.02, 'sine', 0.09, 0.01);
+  }
+
+  /** Crisp vinyl sticker peel-and-snap Web Audio SFX for Garage sticker customization */
+  public playStickerApply(isRemove = false): void {
+    if (this.mgr.isMuted()) return;
+    const ctx = this.mgr.context;
+    const out = this.mgr.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const buf = this.getOrCreateNoiseBuffer(ctx);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    if (isRemove) {
+      bp.frequency.setValueAtTime(4800, now);
+      bp.frequency.exponentialRampToValueAtTime(1900, now + 0.055);
+    } else {
+      bp.frequency.setValueAtTime(2200, now);
+      bp.frequency.exponentialRampToValueAtTime(5400, now + 0.048);
+    }
+    bp.Q.value = 3.2;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    src.start(now, Math.random() * 1.1, 0.075);
+
+    if (isRemove) {
+      this.synthTone(720, 340, 0.06, 'triangle', 0.18, 0.008);
+    } else {
+      // Tactile decal snap pop + crisp sparkle chime
+      this.synthTone(440, 980, 0.052, 'triangle', 0.24, 0.014);
+      this.synthTone(1318.5, 1760, 0.075, 'sine', 0.14, 0.036);
+    }
+  }
+
+  /** Crisp airbrush paint-swish + metallic sheen chime when switching paint patterns/colors */
+  public playPaintSpray(): void {
+    if (this.mgr.isMuted()) return;
+    const ctx = this.mgr.context;
+    const out = this.mgr.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const buf = this.getOrCreateNoiseBuffer(ctx);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(3200, now);
+    hp.frequency.exponentialRampToValueAtTime(6200, now + 0.09);
+    hp.Q.value = 1.6;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.16, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(out);
+    src.start(now, Math.random() * 1.1, 0.12);
+
+    this.synthTone(880, 1318.5, 0.065, 'sine', 0.14, 0.025);
+  }
+
   public playSprintBurst(): void {
     this.synthTone(240, 620, 0.16, 'sawtooth', 0.14);
   }
@@ -1404,51 +1647,110 @@ export class GameAudio {
     });
   }
 
+  public playParadeCheerBurst(excited = false): void {
+    if (this.mgr.isMuted()) return;
+    const ctx = this.mgr.context;
+    const out = this.mgr.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const buf = this.getOrCreateNoiseBuffer(ctx);
+    const dur = excited ? 1.55 : 1.15;
+
+    // 1. Warm cheering crowd roar swell (dual formant-filtered pink noise)
+    const freqs = excited ? [880, 1520] : [780, 1340];
+    freqs.forEach((f, idx) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(f * 0.9, now);
+      bp.frequency.linearRampToValueAtTime(f * 1.12, now + dur * 0.45);
+      bp.frequency.linearRampToValueAtTime(f * 0.95, now + dur);
+      bp.Q.value = idx === 0 ? 1.5 : 2.1;
+
+      const g = ctx.createGain();
+      const peak = (excited ? 0.14 : 0.095) * (idx === 0 ? 1 : 0.65);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.18);
+      g.gain.setValueAtTime(peak * 0.9, now + dur * 0.55);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(out);
+      src.start(now, idx * 0.4);
+      src.stop(now + dur + 0.05);
+    });
+
+    // 2. Rhythmic festive applause hand-claps
+    const clapCount = excited ? 7 : 5;
+    for (let i = 0; i < clapCount; i++) {
+      const t = now + 0.06 + i * (excited ? 0.14 : 0.17) + (Math.random() - 0.5) * 0.03;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(1950 + (i % 3) * 320, t);
+      hp.Q.value = 1.4;
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, t);
+      cg.gain.linearRampToValueAtTime(excited ? 0.11 : 0.075, t + 0.008);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
+      src.connect(hp);
+      hp.connect(cg);
+      cg.connect(out);
+      src.start(t, Math.random() * 1.2, 0.09);
+    }
+
+    // 3. Sparkling Taiwanese festival chime arpeggio when waving
+    if (excited) {
+      const chime = [783.99, 987.77, 1174.66, 1567.98];
+      chime.forEach((hz, idx) => {
+        this.synthTone(hz, hz * 1.005, 0.18, 'sine', 0.14, 0.04 + idx * 0.055);
+      });
+    }
+  }
+
+  public playCharacterSelectVoice(charId: CharacterId): void {
+    if (this.mgr.isMuted()) return;
+    const key = `vo_select_${charId}`;
+    const prof = CHARACTER_VOICE_PROFILES[charId];
+    if (this.loadedVoices.has(key)) {
+      this.mgr.playSfx(key, { volume: 0.96, rate: prof.playbackRate, minGapMs: 180 });
+      return;
+    }
+    if (this.speakTaiwaneseFallback(charId, prof.selectFallback, 'select')) {
+      return;
+    }
+    this.synthFormantShout(charId, 'select');
+  }
+
   public playCharacterUltimateVoice(charId: CharacterId, fallbackLine?: string): void {
     if (this.mgr.isMuted()) return;
     const key = `vo_ult_${charId}`;
+    const prof = CHARACTER_VOICE_PROFILES[charId];
     if (this.loadedVoices.has(key)) {
-      this.mgr.playSfx(key, { volume: 1.0, minGapMs: 400 });
+      this.mgr.playSfx(key, { volume: 1.0, rate: prof.playbackRate, minGapMs: 400 });
       return;
     }
 
-    // Fallback 1: Browser Web Speech API configured for energetic zh-TW / Taiwanese Hokkien delivery
-    if (fallbackLine && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(fallbackLine);
-        utter.lang = 'zh-TW';
-        const voices = window.speechSynthesis.getVoices?.() ?? [];
-        const twVoice =
-          voices.find((v) => v.lang.toLowerCase() === 'zh-tw') ??
-          voices.find((v) => v.lang.toLowerCase().startsWith('zh-hant')) ??
-          voices.find((v) => v.lang.toLowerCase().startsWith('zh'));
-        if (twVoice) utter.voice = twVoice;
-        const voiceProfiles: Record<CharacterId, { rate: number; pitch: number }> = {
-          zhan: { rate: 1.24, pitch: 0.96 },
-          qiu: { rate: 1.34, pitch: 1.12 },
-          jiji: { rate: 1.32, pitch: 1.18 },
-          kun: { rate: 1.26, pitch: 1.22 },
-          qi: { rate: 1.16, pitch: 0.88 },
-          lin: { rate: 1.28, pitch: 1.35 },
-          su: { rate: 1.32, pitch: 1.48 },
-        };
-        const prof = voiceProfiles[charId];
-        utter.rate = prof.rate;
-        utter.pitch = prof.pitch;
-        utter.volume = 0.96;
-        window.speechSynthesis.speak(utter);
-        return;
-      } catch {
-        // Fall through to procedural formant shout
-      }
+    // Fallback 1: Browser Web Speech API strictly configured for zh-TW / Taiwanese delivery
+    if (fallbackLine && this.speakTaiwaneseFallback(charId, fallbackLine, 'ultimate')) {
+      return;
     }
 
     // Fallback 2: Procedural Web Audio formant shout (guaranteed audio)
     this.synthFormantShout(charId, 'ultimate');
   }
 
-  public playBanterVoice(kind: 'overtake' | 'bump' | 'passed', charId: CharacterId): void {
+  public playBanterVoice(
+    kind: 'overtake' | 'bump' | 'passed',
+    charId: CharacterId,
+    fallbackLine?: string,
+  ): void {
     if (this.mgr.isMuted()) return;
     const nowMs = performance.now();
     if (nowMs - this.lastBanterVoiceTime < 1500) return;
@@ -1460,75 +1762,110 @@ export class GameAudio {
       this.synthTone(340, 140, 0.08, 'sawtooth', 0.14, 0.02);
     }
 
-    const key = `vo_banter_${kind}`;
-    const charRates: Record<CharacterId, number> = {
-      zhan: 0.96,
-      qiu: 1.04,
-      jiji: 1.07,
-      kun: 1.02,
-      qi: 0.94,
-      lin: 1.12,
-      su: 1.16,
-    };
+    const key = `vo_banter_${kind}_${charId}`;
+    const prof = CHARACTER_VOICE_PROFILES[charId];
     if (this.loadedVoices.has(key)) {
       this.mgr.playSfx(key, {
-        volume: kind === 'bump' ? 0.9 : 0.84,
-        rate: kind === 'overtake' ? charRates[charId] : 1.0,
+        volume: kind === 'bump' ? 0.92 : 0.88,
+        rate: prof.playbackRate,
         minGapMs: 900,
       });
+      return;
+    }
+
+    const line =
+      fallbackLine ??
+      (kind === 'overtake'
+        ? prof.overtakeFallback
+        : kind === 'bump'
+          ? prof.bumpFallback
+          : prof.passedFallback);
+    if (this.speakTaiwaneseFallback(charId, line, kind)) {
       return;
     }
     this.synthFormantShout(charId, kind);
   }
 
+  private speakTaiwaneseFallback(
+    charId: CharacterId,
+    line: string,
+    mode: 'select' | 'ultimate' | 'overtake' | 'bump' | 'passed',
+  ): boolean {
+    if (!line || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return false;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(line);
+      utter.lang = 'zh-TW';
+      const voices = window.speechSynthesis.getVoices?.() ?? [];
+      // Strictly select Traditional Chinese / Taiwan voices only (never Japanese)
+      const nonJaVoices = voices.filter((v) => !v.lang.toLowerCase().startsWith('ja'));
+      const twVoice =
+        nonJaVoices.find((v) => v.lang.toLowerCase() === 'zh-tw') ??
+        nonJaVoices.find((v) => v.lang.toLowerCase().startsWith('zh-hant')) ??
+        nonJaVoices.find((v) => v.lang.toLowerCase().startsWith('zh'));
+      if (twVoice) utter.voice = twVoice;
+      const prof = CHARACTER_VOICE_PROFILES[charId];
+      const modeRateBoost = mode === 'ultimate' ? 1.06 : mode === 'select' ? 0.98 : 1.02;
+      const modePitchBoost = mode === 'ultimate' ? 1.05 : mode === 'bump' ? 1.04 : 1.0;
+      utter.rate = Math.min(1.6, Math.max(0.7, prof.speechRate * modeRateBoost));
+      utter.pitch = Math.min(1.8, Math.max(0.55, prof.speechPitch * modePitchBoost));
+      utter.volume = mode === 'ultimate' ? 0.98 : 0.92;
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // Expressive Web Audio formant-synthesized Taiwanese arcade vocal shout fallback
   private synthFormantShout(
     charId: CharacterId,
-    mode: 'ultimate' | 'overtake' | 'bump' | 'passed',
+    mode: 'select' | 'ultimate' | 'overtake' | 'bump' | 'passed',
   ): void {
     if (this.mgr.isMuted()) return;
     const ctx = this.mgr.context;
     const out = this.mgr.sfxGain;
     if (!ctx || !out || ctx.state !== 'running') return;
 
-    const basePitch: Record<CharacterId, number> = {
-      zhan: 148,
-      qiu: 182,
-      jiji: 205,
-      kun: 192,
-      qi: 136,
-      lin: 248,
-      su: 274,
-    };
-    const f0 = basePitch[charId];
+    const prof = CHARACTER_VOICE_PROFILES[charId];
+    const f0 = prof.basePitchHz;
+    const fs = prof.formantShift;
     const now = ctx.currentTime;
 
-    // Sequence of energetic Taiwanese Hokkien-style battle-cry syllables ("CHIONG--AA!!" / "TSHUI-LOH-KHI!!")
+    // Sequence of energetic Taiwanese Hokkien-style syllable contours
+    // ("TSHIONG-AA!" / "TSHUI-LOH-KHI!" / "SIAM-KHUI!" / "M-THANG!" / "MO-TSAU!")
     const syllables: Array<{ f1: number; f2: number; pitch: number; dur: number; gap: number }> =
       mode === 'ultimate'
         ? [
-            { f1: 480, f2: 1050, pitch: 1.12, dur: 0.13, gap: 0.02 }, // "CHIONG-"
+            { f1: 480, f2: 1050, pitch: 1.12, dur: 0.13, gap: 0.02 }, // "TSHIONG-"
             { f1: 780, f2: 1320, pitch: 1.44, dur: 0.34, gap: 0.0 },  // "AAAA!!"
           ]
-        : mode === 'overtake'
+        : mode === 'select'
           ? [
-              { f1: 520, f2: 1850, pitch: 1.15, dur: 0.09, gap: 0.02 }, // "HE!"
-              { f1: 720, f2: 1220, pitch: 1.32, dur: 0.18, gap: 0.0 },  // "YAA!"
+              { f1: 500, f2: 1480, pitch: 1.05, dur: 0.1, gap: 0.02 }, // "TSHUI-"
+              { f1: 680, f2: 1240, pitch: 1.22, dur: 0.16, gap: 0.0 }, // "LOH-KHI!"
             ]
-          : mode === 'bump'
+          : mode === 'overtake'
             ? [
-                { f1: 540, f2: 960, pitch: 1.24, dur: 0.08, gap: 0.02 }, // "O-"
-                { f1: 740, f2: 1250, pitch: 0.92, dur: 0.16, gap: 0.0 }, // "RAA!"
+                { f1: 520, f2: 1850, pitch: 1.15, dur: 0.09, gap: 0.02 }, // "SIAM-"
+                { f1: 720, f2: 1220, pitch: 1.32, dur: 0.18, gap: 0.0 },  // "KHUI!"
               ]
-            : [
-                { f1: 440, f2: 1180, pitch: 1.18, dur: 0.09, gap: 0.02 }, // "KU-"
-                { f1: 680, f2: 1100, pitch: 1.28, dur: 0.17, gap: 0.0 }, // "SOO!"
-              ];
+            : mode === 'bump'
+              ? [
+                  { f1: 540, f2: 960, pitch: 1.24, dur: 0.08, gap: 0.02 },  // "M-"
+                  { f1: 740, f2: 1250, pitch: 0.92, dur: 0.16, gap: 0.0 },  // "THANG!"
+                ]
+              : [
+                  { f1: 460, f2: 1120, pitch: 1.18, dur: 0.09, gap: 0.02 }, // "MO-"
+                  { f1: 700, f2: 1180, pitch: 1.28, dur: 0.17, gap: 0.0 },  // "TSAU!"
+                ];
 
     let cursor = now + 0.01;
     for (const syl of syllables) {
       const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
+      osc.type = prof.oscType;
       osc.frequency.setValueAtTime(f0 * syl.pitch, cursor);
       osc.frequency.exponentialRampToValueAtTime(
         f0 * syl.pitch * (mode === 'ultimate' ? 1.14 : 0.94),
@@ -1537,12 +1874,12 @@ export class GameAudio {
 
       const b1 = ctx.createBiquadFilter();
       b1.type = 'bandpass';
-      b1.frequency.setValueAtTime(syl.f1, cursor);
+      b1.frequency.setValueAtTime(syl.f1 * fs, cursor);
       b1.Q.value = 4.5;
 
       const b2 = ctx.createBiquadFilter();
       b2.type = 'bandpass';
-      b2.frequency.setValueAtTime(syl.f2, cursor);
+      b2.frequency.setValueAtTime(syl.f2 * fs, cursor);
       b2.Q.value = 5.5;
 
       const gain = ctx.createGain();
@@ -1559,6 +1896,62 @@ export class GameAudio {
       osc.start(cursor);
       osc.stop(cursor + syl.dur + 0.02);
       cursor += syl.dur + syl.gap;
+    }
+  }
+
+  /**
+   * Crisp camera-shutter double-click followed by a cheerful bright two-note chime
+   * when the player rides past an iconic Taiwanese roadside photo landmark.
+   */
+  public playPhotoCheckIn(): void {
+    if (this.mgr.isMuted()) return;
+    const ctx = this.mgr.context;
+    const out = this.mgr.sfxGain;
+    if (!ctx || !out) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const buf = this.getOrCreateNoiseBuffer(ctx);
+
+    // 1. Crisp mechanical camera shutter double-click (two ultra-short filtered bursts)
+    const shutterOffsets = [0, 0.048];
+    for (let i = 0; i < shutterOffsets.length; i++) {
+      const t = now + shutterOffsets[i];
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(i === 0 ? 3400 : 2600, t);
+      bp.Q.value = 1.8;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.42 : 0.28, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.032);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(out);
+      src.start(t, Math.random() * 0.8, 0.04);
+    }
+
+    // 2. Cheerful Nintendo-style sparkling two-note check-in chime (E6 -> A6)
+    const notes = [
+      { freq: 1318.5, delay: 0.07, dur: 0.16, vol: 0.18 },
+      { freq: 1760.0, delay: 0.16, dur: 0.28, vol: 0.22 },
+    ];
+    for (const n of notes) {
+      const t = now + n.delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(n.vol, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + n.dur);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + n.dur + 0.02);
     }
   }
 

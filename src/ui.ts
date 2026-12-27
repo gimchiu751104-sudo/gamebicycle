@@ -1,18 +1,33 @@
 import {
+  buildBikePatternDefsSvg,
+  getPatternFillRef,
+  renderBikeSvgStickers,
+  renderPatternSwatchSvg,
+  renderStickerBadgeSvg,
+} from './bikeCustom';
+import {
   BASE_BIKE_WEIGHT_KG,
   BIKE_CATALOG,
+  BRAND_DISPLAY_NAMES,
   CHARACTERS,
+  DRIVETRAIN_PREVIEW_IMAGE,
   FRAME_UPGRADES,
   PAINT_COLORS,
   PAINT_FINISHES,
+  PAINT_PATTERNS,
   ROUTES,
+  STICKER_CATALOG,
+  STICKER_SLOTS,
   WHEEL_CATALOG,
   WHEEL_UPGRADES,
   getBikeById,
+  getBrandDisplayName,
   getCharacterById,
   getPaintColorById,
   getPaintFinishById,
+  getPaintPatternById,
   getRouteById,
+  getStickerById,
   getWheelById,
 } from './data';
 import { getMedalStyleMeta, renderCustomMedalSvg } from './medals';
@@ -25,18 +40,25 @@ import {
 import { buildRoadForRoute, type BuiltRoad } from './road';
 import type {
   BikeBrandId,
+  BikeCatalogItem,
+  BikeStickersConfig,
   CharacterId,
   GameMode,
   GameScreen,
   ModalKind,
   PaintColorId,
   PaintFinishId,
+  PaintPatternId,
   RaceResult,
   RiderMood,
   RouteCategory,
   RouteDef,
   SaveData,
+  StickerId,
+  StickerScaleId,
+  StickerSlotId,
   WheelBrandId,
+  WheelCatalogItem,
 } from './types';
 
 export type GearShiftAction =
@@ -59,8 +81,12 @@ export interface UiCallbacks {
   onSelectBike: (bikeId: string) => void;
   onSelectWheel: (wheelId: string) => void;
   onPreviewWheelSound: (tier: 1 | 2 | 3, pitchHz: number) => void;
+  onGarageClickSfx?: (bright?: boolean) => void;
   onSelectPaintColor: (colorId: PaintColorId) => void;
   onSelectPaintFinish: (finishId: PaintFinishId) => void;
+  onSelectPaintPattern: (patternId: PaintPatternId) => void;
+  onSelectSticker: (slot: StickerSlotId, stickerId: StickerId) => void;
+  onUpdateStickerTransform: (slot: StickerSlotId, patch: { scale?: StickerScaleId; flipX?: boolean }) => void;
   onToggleMute: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -73,6 +99,7 @@ export interface UiCallbacks {
   onUpdateTuning: (key: keyof TuningConfig, value: number) => void;
   onResetTuning: () => void;
   onTriggerUltimate: () => void;
+  onWaveParade: () => void;
   onGoToPodium: () => void;
   onPopChampagne: (clientX?: number, clientY?: number) => void;
   onCompleteTraining: (charId: CharacterId, stat: 'ftp' | 'wprime' | 'sprint', bonusCoins: number) => void;
@@ -86,6 +113,9 @@ export interface HudSnapshot {
   gradePct: number;
   elevationM: number;
   showElevation: boolean;
+  ambientTempC: number;
+  coldStress: number;
+  coldWarningActive: boolean;
   highwayCode: string;
   distanceKm: number;
   totalKm: number;
@@ -164,53 +194,71 @@ export interface HudSnapshot {
   shiftHintText: string;
   debugOpen: boolean;
   riderMood: RiderMood;
+  sprintChallenge?: {
+    visible: boolean;
+    phase: 'idle' | 'active' | 'finished';
+    elapsedSec: number;
+    progressFrac: number;
+    peakSpeedKmh: number;
+    targetTimeSec: number;
+    bestTimeSec: number | null;
+    paceDeltaSec: number | null;
+    result: import('./types').SprintChallengeSummary | null;
+  };
 }
 
 const CHAR_SIGNATURE_SHOWCASE: Record<
   CharacterId,
-  { poseClass: string; poseBadge: string; propIcon: string; quote: string }
+  { poseClass: string; poseBadge: string; voiceBadge: string; propIcon: string; quote: string }
 > = {
   zhan: {
     poseClass: 'pose-arms-crossed',
     poseBadge: '😎 雙手抱胸・自信微笑',
+    voiceBadge: '🎙️ 台中熱情大叔台語',
     propIcon: '🔥',
-    quote: '「中台灣的風，我最懂！這趟就交給大叔帶隊！」',
+    quote: '「少年仔，這趟交予大叔帶頭，穩穩仔騎就贏矣！」',
   },
   qiu: {
     poseClass: 'pose-hair-flip',
     poseBadge: '💨 撥髮擺帥・破風登場',
+    voiceBadge: '🎙️ 北部俐落破風台語',
     propIcon: '💨',
-    quote: '「逆風？那只是讓我更帥的配角罷了！跟上我的尾流吧！」',
+    quote: '「逆風算啥物？跟緊我的尾流，緊催落去！」',
   },
   jiji: {
     poseClass: 'pose-fist-pump',
     poseBadge: '✊ 握拳爆氣・千瓦蓄力',
+    voiceBadge: '🎙️ 高雄渾厚霸氣台語',
     propIcon: '⚡',
-    quote: '「雙腿已經充飽兩千瓦！誰擋在前面就連人帶車刷過去！」',
+    quote: '「雙腳瓦數充飽矣！衝啊！莫落漆！」',
   },
   kun: {
     poseClass: 'pose-gaze-summit',
     poseBadge: '⛰️ 仰望山峰・羽翼輕揚',
+    voiceBadge: '🎙️ 南投山城沉穩台語',
     propIcon: '🪽',
-    quote: '「越陡的坡，風景越美！走吧，我們直接飛上武嶺山頂！」',
+    quote: '「愈陡的坡，我愈愛！穩穩仔踩，直上武嶺！」',
   },
   qi: {
     poseClass: 'pose-bottle-salute',
     poseBadge: '🍼 舉壺致意・永動補給',
+    voiceBadge: '🎙️ 台南親切開朗台語',
     propIcon: '✨',
-    quote: '「水壺補滿、能量膠就位！騎再遠我都能笑著衝線！」',
+    quote: '「水壺補滿、免驚！穩穩仔騎就贏矣！」',
   },
   lin: {
     poseClass: 'pose-hair-flip',
     poseBadge: '🌊 馬尾飛揚・藍白競速',
+    voiceBadge: '🎙️ 俐落自信女將台語',
     propIcon: '💨',
-    quote: '「戴上風鏡、切開氣流！這條路線的最速紀錄我要收下了！」',
+    quote: '「風鏡戴好、切開氣流！這條路我穩贏的！」',
   },
   su: {
     poseClass: 'pose-fist-pump',
     poseBadge: '🍊 雙馬尾躍動・高迴轉節奏',
+    voiceBadge: '🎙️ 活潑元氣高迴轉台語',
     propIcon: '✨',
-    quote: '「不管坡度多陡，跟著我的輕快節奏一起踩上去吧！」',
+    quote: '「嘿咻！跟上我的節奏，鬥陣衝啊，莫落漆喔！」',
   },
 };
 
@@ -236,13 +284,26 @@ export class GameUI {
   private cb: UiCallbacks;
   private activeRouteTab: RouteCategory = 'central';
   private activeGarageTab: 'frame' | 'wheel' | 'paint' = 'frame';
+  private activePaintSubTab: 'paint_style' | 'stickers' = 'paint_style';
+  private activeStickerSlot: StickerSlotId = 'top_tube';
   private activeBikeBrandFilter: 'all' | BikeBrandId = 'all';
+  private activeBikeTierFilter: 'all' | 1 | 2 | 3 = 'all';
   private activeWheelBrandFilter: 'all' | WheelBrandId = 'all';
+  private activeWheelTierFilter: 'all' | 1 | 2 | 3 = 'all';
   private previewGarageLevel: number | null = null;
   private previewBikeId: string | null = null;
   private previewWheelId: string | null = null;
-  private previewLighting: 'noon' | 'sunset' | 'night' = 'noon';
+  private previewLighting: 'noon' | 'sunset' | 'night' = 'sunset';
+  private garagePartView: 'bike' | 'wheel' | 'drivetrain' | 'custom_svg' = 'bike';
+  private garageInspectLightbox: 'none' | 'bike' | 'wheel' | 'drivetrain' = 'none';
+  private garageEquipBounceKind: 'none' | 'frame' | 'wheel' | 'paint' | 'sticker' = 'none';
+  private garageEquipBounceStamp = 0;
   private showResultCardOverlay = false;
+
+  public triggerGarageEquipBounce(kind: 'frame' | 'wheel' | 'paint' | 'sticker'): void {
+    this.garageEquipBounceKind = kind;
+    this.garageEquipBounceStamp = Date.now();
+  }
 
   // Hill Repeat Sprint Training Mini-Game state
   private trainingTimerId: number | null = null;
@@ -306,6 +367,8 @@ export class GameUI {
     // Stage 4 status pills & Lap Mode pill
     cutOffPill?: HTMLElement;
     hypoxiaPill?: HTMLElement;
+    altTempPill?: HTMLElement;
+    coldLimitPill?: HTMLElement;
     headlightPill?: HTMLElement;
     lapPill?: HTMLElement;
     // Stage 2 Active Supply Cooldowns
@@ -339,6 +402,12 @@ export class GameUI {
     debugBtn?: HTMLElement;
     debugPanel?: HTMLElement;
     debugTelemetry?: HTMLElement;
+    sprintBox?: HTMLElement;
+    sprintTitle?: HTMLElement;
+    sprintTimer?: HTMLElement;
+    sprintPeak?: HTMLElement;
+    sprintDelta?: HTMLElement;
+    sprintFill?: HTMLElement;
   } = {};
 
   constructor(root: HTMLElement, callbacks: UiCallbacks) {
@@ -389,9 +458,85 @@ export class GameUI {
     }
   }
 
+  private renderMenuBackdropDecor(): string {
+    return `
+      <div class="mk-backdrop-decor" aria-hidden="true">
+        <div class="mk-sky-clouds"></div>
+        <div class="mk-bunting-left"></div>
+        <div class="mk-bunting-right"></div>
+        <div class="mk-confetti-layer">
+          <i class="c1"></i><i class="c2"></i><i class="c3"></i><i class="c4"></i>
+          <i class="c5"></i><i class="c6"></i><i class="c7"></i><i class="c8"></i>
+          <i class="c9"></i><i class="c10"></i><i class="c11"></i><i class="c12"></i>
+        </div>
+        <svg class="mk-checkered-flag-tl" viewBox="0 0 140 80">
+          <defs>
+            <pattern id="mkFlagCheck" width="16" height="16" patternUnits="userSpaceOnUse">
+              <rect width="8" height="8" fill="#1e293b"/>
+              <rect x="8" y="0" width="8" height="8" fill="#ffffff"/>
+              <rect x="0" y="8" width="8" height="8" fill="#ffffff"/>
+              <rect x="8" y="8" width="8" height="8" fill="#1e293b"/>
+            </pattern>
+          </defs>
+          <path d="M-8 14 Q36 -4, 78 14 T138 8 L128 66 Q84 82, 42 64 T-12 70 Z" fill="url(#mkFlagCheck)" stroke="#1e293b" stroke-width="3.5" opacity="0.92"/>
+        </svg>
+        <div class="mk-horizon-grass"></div>
+        <div class="mk-race-curb"></div>
+      </div>
+    `;
+  }
+
+  private renderMkBikeHeaderIcon(): string {
+    return `
+      <svg class="mk-header-bike-ico" viewBox="0 0 56 36" aria-hidden="true">
+        <g fill="none" stroke="#1b3556" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="13" cy="24" r="9" />
+          <circle cx="43" cy="24" r="9" />
+          <path d="M13 24 L25 24 L35 12 L21 12 Z" />
+          <path d="M25 24 L20 9 M16 9 L24 9" />
+          <path d="M43 24 L35 12 L40 7 L45 8" />
+        </g>
+        <g fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="13" cy="24" r="9" />
+          <circle cx="43" cy="24" r="9" />
+          <path d="M13 24 L25 24 L35 12 L21 12 Z" />
+          <path d="M25 24 L20 9 M16 9 L24 9" />
+          <path d="M43 24 L35 12 L40 7 L45 8" />
+        </g>
+        <circle cx="13" cy="24" r="2.5" fill="#ffd426"/>
+        <circle cx="43" cy="24" r="2.5" fill="#ffd426"/>
+      </svg>
+    `;
+  }
+
+  private renderMkHeader(opts: {
+    title: string;
+    backBtnId: string;
+    backBtnLabel: string;
+    coins?: number;
+  }): string {
+    const coinHtml =
+      typeof opts.coins === 'number'
+        ? `<div class="mk-coin-pill">🪙 ${opts.coins} 金幣</div>`
+        : '';
+    return `
+      <header class="mk-header-bar">
+        <div class="mk-header-banner">
+          ${this.renderMkBikeHeaderIcon()}
+          <h2 class="mk-header-title">${opts.title}</h2>
+          <span class="mk-header-checker-tail" aria-hidden="true"></span>
+        </div>
+        <div class="mk-header-right">
+          ${coinHtml}
+          <button id="${opts.backBtnId}" type="button" class="mk-back-btn interactive">${opts.backBtnLabel}</button>
+        </div>
+      </header>
+    `;
+  }
+
   private renderTitle(save: SaveData): void {
     this.root.innerHTML = `
-      <div class="title-screen title-keyart-screen">
+      <div class="title-screen title-keyart-screen mk-title-screen">
         <div class="title-keyart-bg" aria-hidden="true"></div>
         <div class="title-lens-flare" aria-hidden="true"></div>
         <div class="title-petals" aria-hidden="true">
@@ -403,11 +548,11 @@ export class GameUI {
           <span class="title-petal p6"></span>
         </div>
 
-        <div class="title-topbar">
-          <div class="title-util-pill">🪙 ${save.coins}</div>
-          <button id="btn-flow-start" class="title-util-btn interactive" title="選擇遊戲模式">🏁 模式</button>
-          <button id="btn-training" class="title-util-btn interactive" title="爬坡重複衝刺訓練">⛰️ 訓練</button>
-          <button id="btn-mute" class="title-util-btn interactive" aria-label="切換音效">${save.muted ? '🔇' : '🔊'}</button>
+        <div class="title-topbar mk-title-topbar">
+          <div class="mk-coin-pill">🪙 ${save.coins} 金幣</div>
+          <button id="btn-flow-start" class="mk-title-util-btn mk-util-cyan interactive" title="選擇遊戲模式">🏁 模式選擇</button>
+          <button id="btn-training" class="mk-title-util-btn mk-util-green interactive" title="爬坡重複衝刺訓練">⛰️ 爬坡訓練</button>
+          <button id="btn-mute" class="mk-title-util-btn mk-util-gold interactive" aria-label="切換音效">${save.muted ? '🔇' : '🔊'}</button>
         </div>
 
         <div class="title-logo-stage">
@@ -448,21 +593,20 @@ export class GameUI {
 
         <div class="title-bottom-dock">
           <div class="title-cta-wrap">
-            <button id="btn-start" data-testid="start-button" class="title-cta-btn interactive">
+            <button id="btn-start" data-testid="start-button" class="mk-go-btn mk-title-start-btn interactive">
               <span class="cta-shimmer" aria-hidden="true"></span>
-              <span class="cta-sparkle s1" aria-hidden="true">✦</span>
-              <span class="cta-sparkle s2" aria-hidden="true">✦</span>
-              <span class="cta-sparkle s3" aria-hidden="true">✧</span>
-              <span class="cta-label">開始騎乘</span>
+              <span class="mk-go-ico">🚴</span>
+              <span class="mk-go-label">開始騎乘！</span>
+              <span class="mk-go-flag" aria-hidden="true">🏁</span>
             </button>
             <div class="title-press-start">PRESS START / 點擊開始</div>
           </div>
 
-          <div class="title-pill-row" role="navigation" aria-label="主選單">
-            <button id="btn-nav-chars" class="title-glass-pill pill-cyan interactive">角色選擇</button>
-            <button id="btn-nav-garage" class="title-glass-pill pill-gold interactive">車庫改裝</button>
-            <button id="btn-nav-annual" class="title-glass-pill pill-gold interactive">年度賽事</button>
-            <button id="btn-nav-rank" class="title-glass-pill pill-gold interactive">排行榜</button>
+          <div class="title-pill-row mk-title-pill-row" role="navigation" aria-label="主選單">
+            <button id="btn-nav-chars" class="mk-tab-btn active mk-title-nav-pill interactive">🧑 角色選擇</button>
+            <button id="btn-nav-garage" class="mk-tab-btn mk-title-nav-pill interactive">🔧 車庫改裝</button>
+            <button id="btn-nav-annual" class="mk-tab-btn mk-title-nav-pill interactive">🏆 年度賽事</button>
+            <button id="btn-nav-rank" class="mk-tab-btn mk-title-nav-pill interactive">🏅 排行榜</button>
           </div>
         </div>
       </div>
@@ -506,50 +650,65 @@ export class GameUI {
     const char = getCharacterById(save.selectedCharId);
     const sessions = save.trainingBoosts?.[char.id]?.sessionsCompleted ?? 0;
     this.root.innerHTML = `
-      <div class="split-backdrop interactive">
-        <div class="split-shell mode-shell">
-          <div class="split-topbar">
-            <div class="split-heading">
-              <span class="split-heading-tag">步驟 2 / 4・MODE SELECT</span>
-              <h2 class="split-heading-title">選擇遊戲模式</h2>
+      <div class="mk-menu-screen interactive">
+        ${this.renderMenuBackdropDecor()}
+        <div class="mk-menu-shell">
+          ${this.renderMkHeader({
+            title: '步驟 2 / 4・選擇遊戲模式',
+            backBtnId: 'btn-back-title',
+            backBtnLabel: '← 返回標題',
+            coins: save.coins,
+          })}
+
+          <div class="mk-menu-body mk-mode-body">
+            <div class="mk-mode-grid">
+              <button type="button" id="btn-mode-career" class="mk-card mk-mode-card interactive ${gameMode === 'career' ? 'selected' : ''}">
+                ${gameMode === 'career' ? '<span class="mk-selected-badge">★ SELECTED!</span>' : ''}
+                <div class="mk-card-head mk-head-gold">
+                  <span class="mk-card-head-title">🏆 生涯模式</span>
+                  <span class="mk-head-chip">RECOMMENDED・進階養成</span>
+                </div>
+                <div class="mk-mode-card-inner">
+                  <div class="mk-mode-emblem mk-emblem-gold">🏆</div>
+                  <div class="mk-mode-en">CAREER MODE</div>
+                  <p class="mk-mode-desc">累積金幣、進行爬坡重複衝刺訓練強化車手能力、升級台灣碳纖車架與輪組，挑戰年度三大賽事！</p>
+                  <div class="mk-pill-row">
+                    <span class="mk-info-pill">🪙 ${save.coins} 金幣</span>
+                    <span class="mk-info-pill">🏅 ${medalCount}/${ROUTES.length} 獎牌</span>
+                    <span class="mk-info-pill">⛰️ 訓練 ${sessions} 次</span>
+                  </div>
+                  <div class="mk-mode-cta mk-cta-green">選擇生涯模式 → 下一步選車手</div>
+                </div>
+              </button>
+
+              <button type="button" id="btn-mode-race" class="mk-card mk-mode-card interactive ${gameMode === 'race' ? 'selected' : ''}">
+                ${gameMode === 'race' ? '<span class="mk-selected-badge">★ SELECTED!</span>' : ''}
+                <div class="mk-card-head mk-head-sky">
+                  <span class="mk-card-head-title">🏁 競賽模式</span>
+                  <span class="mk-head-chip">ARCADE・即刻開飆</span>
+                </div>
+                <div class="mk-mode-card-inner">
+                  <div class="mk-mode-emblem mk-emblem-sky">🏁</div>
+                  <div class="mk-mode-en">ARCADE RACE MODE</div>
+                  <p class="mk-mode-desc">自由挑選 7 位傳奇車手與任一台灣經典賽道（含日月潭繞圈模式與西進武嶺），馬上熱血開騎！</p>
+                  <div class="mk-pill-row">
+                    <span class="mk-info-pill">⚡ 7 位車手專屬大招</span>
+                    <span class="mk-info-pill">🗺️ 10 條經典賽道</span>
+                  </div>
+                  <div class="mk-mode-cta mk-cta-blue">選擇競賽模式 → 下一步選車手</div>
+                </div>
+              </button>
             </div>
-            <button id="btn-back-title" class="btn btn-small interactive">← 返回標題</button>
           </div>
 
-          <div class="mode-card-grid">
-            <button type="button" id="btn-mode-career" class="mode-select-card mode-career interactive ${gameMode === 'career' ? 'selected' : ''}">
-              <div class="mode-card-badge">RECOMMENDED・進階養成</div>
-              <div class="mode-card-icon">🏆</div>
-              <div class="mode-card-title">生涯模式</div>
-              <div class="mode-card-en">CAREER MODE</div>
-              <p class="mode-card-desc">累積金幣、進行爬坡重複衝刺訓練強化車手能力、升級台灣碳纖車架與輪組，挑戰年度三大賽事！</p>
-              <div class="mode-card-meta">
-                <span>🪙 ${save.coins} 金幣</span>
-                <span>🏅 ${medalCount}/${ROUTES.length} 獎牌</span>
-                <span>⛰️ 訓練 ${sessions} 次</span>
-              </div>
-              <div class="mode-card-cta">選擇生涯模式 → 下一步選車手</div>
-            </button>
-
-            <button type="button" id="btn-mode-race" class="mode-select-card mode-race interactive ${gameMode === 'race' ? 'selected' : ''}">
-              <div class="mode-card-badge">ARCADE・即刻開飆</div>
-              <div class="mode-card-icon">🏁</div>
-              <div class="mode-card-title">競賽模式</div>
-              <div class="mode-card-en">ARCADE RACE MODE</div>
-              <p class="mode-card-desc">自由挑選 7 位傳奇車手與任一台灣經典賽道（含日月潭繞圈模式與西進武嶺），馬上熱血開騎！</p>
-              <div class="mode-card-meta">
-                <span>⚡ 7 位車手專屬大招</span>
-                <span>🗺️ 10 條經典賽道</span>
-              </div>
-              <div class="mode-card-cta">選擇競賽模式 → 下一步選車手</div>
-            </button>
-          </div>
-
-          <div class="mode-footer-bar">
-            <button id="btn-mode-training" class="btn btn-small btn-green interactive">⛰️ 爬坡重複衝刺訓練小遊戲</button>
-            <button id="btn-mode-garage" class="btn btn-small interactive">🔧 先去車庫工坊升級</button>
-            <button id="btn-mode-medals" class="btn btn-small interactive">🏆 查看獎牌牆</button>
-          </div>
+          <footer class="mk-bottom-bar">
+            <div class="mk-bottom-left mk-mode-quick-row">
+              <button id="btn-mode-training" class="mk-tab-btn mk-pill-green interactive">⛰️ 爬坡重複衝刺訓練</button>
+              <button id="btn-mode-garage" class="mk-tab-btn interactive">🔧 先去車庫工坊升級</button>
+              <button id="btn-mode-medals" class="mk-tab-btn interactive">🏆 查看獎牌牆</button>
+            </div>
+            <div class="mk-bottom-summary">目前車手：<b>${char.name}</b>・累計獎牌 <b>${medalCount}/${ROUTES.length}</b></div>
+          </footer>
         </div>
       </div>
     `;
@@ -567,7 +726,7 @@ export class GameUI {
 
   private statBarHtml(label: string, val: number, color: string): string {
     return `
-      <div class="arcade-stat-row">
+      <div class="arcade-stat-row mk-stat-row">
         <span class="arcade-stat-label">${label}</span>
         <div class="arcade-stat-track"><div class="arcade-stat-fill" style="width:${Math.min(100, val)}%;background:${color};"></div></div>
         <span class="arcade-stat-val">${Math.round(val)}</span>
@@ -575,7 +734,7 @@ export class GameUI {
     `;
   }
 
-  // Step 3 / 4: Split-Screen Arcade Card Layout for 7-Character Select
+  // Step 3 / 4: Split-Screen Nintendo Arcade Card Layout for 7-Character Select
   private renderCharacterModal(save: SaveData, gameMode: GameMode): void {
     const selected = getCharacterById(save.selectedCharId);
     const showcase = CHAR_SIGNATURE_SHOWCASE[selected.id];
@@ -591,8 +750,8 @@ export class GameUI {
       const cBoost = save.trainingBoosts?.[c.id];
       const cFtp = c.physics.ftpWatts + (cBoost?.ftpBonus ?? 0);
       return `
-        <button type="button" class="split-card char-roster-card interactive ${sel}" data-char="${c.id}" style="--card-accent:${c.accentColor};">
-          ${sel ? '<span class="corner-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}
+        <button type="button" class="split-card mk-char-card char-roster-card interactive ${sel}" data-char="${c.id}" style="--card-accent:${c.accentColor};">
+          ${sel ? '<span class="mk-selected-badge mk-selected-sm">★ SELECTED!</span>' : ''}
           <span class="char-num-tag">#${idx + 1}</span>
           <div class="split-card-img-wrap">
             <img class="split-card-img" src="${c.portraitPath}" alt="${c.name}" />
@@ -613,86 +772,121 @@ export class GameUI {
       : '';
 
     this.root.innerHTML = `
-      <div class="split-backdrop interactive">
-        <div class="split-shell">
-          <div class="split-topbar">
-            <div class="split-heading">
-              <span class="split-heading-tag">步驟 3 / 4・RIDER SELECT（${modeLabel}）</span>
-              <h2 class="split-heading-title">選擇你的台灣單車騎士（7 位車手）</h2>
+      <div class="mk-menu-screen interactive">
+        ${this.renderMenuBackdropDecor()}
+        <div class="mk-menu-shell">
+          ${this.renderMkHeader({
+            title: `步驟 3 / 4・選擇挑戰車手（${modeLabel}・7 位騎士）`,
+            backBtnId: 'btn-back-mode',
+            backBtnLabel: '← 返回模式選擇',
+            coins: save.coins,
+          })}
+
+          <div class="mk-menu-body mk-split-body">
+            <div class="mk-split-left">
+              <div class="mk-card mk-roster-panel">
+                <div class="mk-checkered-header">
+                  <span class="mk-checkered-pill">🧑 台灣單車騎士陣容</span>
+                </div>
+                <div class="split-card-grid char-7-grid mk-char-grid">${cards}</div>
+              </div>
             </div>
-            <button id="btn-back-mode" class="btn btn-small interactive">← 返回模式選擇</button>
+
+            <div class="mk-card mk-char-showcase" style="--feat-accent:${selected.ultimate.primaryColor};--feat-sec:${selected.ultimate.secondaryColor};">
+              <div class="mk-card-head mk-head-sky">
+                <span class="mk-card-head-title">${selected.name}・${selected.title}</span>
+                <span class="mk-head-chip">${showcase.voiceBadge}</span>
+              </div>
+
+              <div class="mk-char-showcase-body">
+                <div class="split-featured-stage mk-char-stage">
+                  <div class="char-hero-duo">
+                    <div class="char-pose-stage ${showcase.poseClass}">
+                      <img class="split-featured-img" src="${selected.portraitPath}" alt="${selected.name}" />
+                      <span class="char-pose-prop" aria-hidden="true">${showcase.propIcon}</span>
+                    </div>
+                    <div class="char-bike-mini-stage" aria-label="${selected.name} 專屬配車預覽">
+                      <span class="char-bike-mini-tag">🚲 專屬配車</span>
+                      ${this.buildCelRoadBikeSvg({
+                        idPrefix: `char_${selected.id}`,
+                        bike: getBikeById(save.selectedBikeId),
+                        wheel: getWheelById(save.selectedWheelId),
+                        primaryHex: selected.visualProfile.framePrimary,
+                        secondaryHex: selected.visualProfile.frameAccent,
+                        highlightHex: '#e0f2fe',
+                        rimHex: selected.visualProfile.framePrimary,
+                        finishId: save.paintFinishId,
+                        patternId: save.paintPatternId,
+                        stickers: save.bikeStickers,
+                        lighting: 'sunset',
+                        forceTriSpoke: true,
+                        compact: true,
+                      })}
+                    </div>
+                  </div>
+                  <div class="char-confident-bubble mk-quote-bubble">${showcase.quote}</div>
+                  <div class="mk-ult-strip">
+                    <span class="mk-ult-tag" style="background:linear-gradient(90deg, #1d4ed8 0%, ${selected.ultimate.primaryColor} 100%);">⚡ 大招：${selected.ultimate.name}</span>
+                    <span class="mk-ult-desc">${selected.ultimate.effectSummary}</span>
+                  </div>
+                </div>
+
+                <p class="mk-char-desc">${selected.description}</p>
+                ${trainingBadgeHtml}
+
+                <div class="mk-telemetry-subcard">
+                  <div class="char-spec-grid mk-spec-grid" aria-label="角色精確數值">
+                    <div class="char-spec-pill">
+                      <span class="char-spec-k">FTP 功率</span>
+                      <span class="char-spec-v">${effectiveFtp} W</span>
+                    </div>
+                    <div class="char-spec-pill">
+                      <span class="char-spec-k">W' 無氧電池</span>
+                      <span class="char-spec-v">${effectiveWPrime.toFixed(1)} kJ</span>
+                    </div>
+                    <div class="char-spec-pill">
+                      <span class="char-spec-k">體重 / 推力比</span>
+                      <span class="char-spec-v">${p.weightKg.toFixed(1)}kg (${wPerKg})</span>
+                    </div>
+                    <div class="char-spec-pill">
+                      <span class="char-spec-k">風阻 CdA</span>
+                      <span class="char-spec-v">${p.cda.toFixed(3)} m²</span>
+                    </div>
+                    <div class="char-spec-pill">
+                      <span class="char-spec-k">衝刺倍率</span>
+                      <span class="char-spec-v">${effectiveSprint.toFixed(2)}x</span>
+                    </div>
+                    <div class="char-spec-pill">
+                      <span class="char-spec-k">補給效率</span>
+                      <span class="char-spec-v">${p.supplyEfficiency.toFixed(2)}x</span>
+                    </div>
+                  </div>
+
+                  <div class="split-stats-box mk-stats-box">
+                    ${this.statBarHtml('極速', selected.stats.speed, 'linear-gradient(90deg, #38bdf8, #2563eb)')}
+                    ${this.statBarHtml('爆發', selected.stats.burst, 'linear-gradient(90deg, #fb923c, #ea580c)')}
+                    ${this.statBarHtml('爬坡', selected.stats.climb, 'linear-gradient(90deg, #f472b6, #db2777)')}
+                    ${this.statBarHtml('體力', selected.stats.stamina, 'linear-gradient(90deg, #4ade80, #16a34a)')}
+                    ${this.statBarHtml('抗風', selected.stats.aero, 'linear-gradient(90deg, #22d3ee, #0284c7)')}
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div class="split-main">
-            <div class="split-left">
-              <div class="split-card-grid char-7-grid">${cards}</div>
+          <footer class="mk-bottom-bar">
+            <div class="mk-bottom-summary">
+              目前車手：<b>${selected.name}</b>（${selected.title}｜FTP ${effectiveFtp}W・${wPerKg} W/kg）
             </div>
-
-            <div class="split-right" style="--feat-accent:${selected.ultimate.primaryColor};--feat-sec:${selected.ultimate.secondaryColor};">
-              <div class="split-featured-stage">
-                <div class="split-featured-glow"></div>
-                <div class="char-pose-stage ${showcase.poseClass}">
-                  <img class="split-featured-img" src="${selected.portraitPath}" alt="${selected.name}" />
-                  <span class="char-pose-prop" aria-hidden="true">${showcase.propIcon}</span>
-                </div>
-                <div class="char-pose-badge">${showcase.poseBadge}・${selected.visualProfile.signatureTag}</div>
-                <div class="char-confident-bubble">${showcase.quote}</div>
-                <div class="split-ult-chip" style="background:linear-gradient(90deg, #0f172a 0%, ${selected.ultimate.primaryColor} 100%);border-color:${selected.ultimate.secondaryColor};">
-                  ⚡ 大招：${selected.ultimate.name}
-                </div>
-                <div class="split-ult-effect">${selected.ultimate.effectSummary}</div>
-              </div>
-
-              <div class="split-name-banner">
-                <span class="split-banner-name">${selected.name}</span>
-                <span class="split-banner-title">${selected.title}</span>
-              </div>
-
-              <p class="split-desc">${selected.description}</p>
-              ${trainingBadgeHtml}
-
-              <!-- Exact Balanced Physics Specs -->
-              <div class="char-spec-grid" aria-label="角色精確數值">
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">FTP 功率</span>
-                  <span class="char-spec-v">${effectiveFtp} W</span>
-                </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">W' 無氧電池</span>
-                  <span class="char-spec-v">${effectiveWPrime.toFixed(1)} kJ</span>
-                </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">體重 / 推力比</span>
-                  <span class="char-spec-v">${p.weightKg.toFixed(1)}kg (${wPerKg})</span>
-                </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">風阻 CdA</span>
-                  <span class="char-spec-v">${p.cda.toFixed(3)} m²</span>
-                </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">衝刺倍率</span>
-                  <span class="char-spec-v">${effectiveSprint.toFixed(2)}x</span>
-                </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">補給效率</span>
-                  <span class="char-spec-v">${p.supplyEfficiency.toFixed(2)}x</span>
-                </div>
-              </div>
-
-              <div class="split-stats-box">
-                ${this.statBarHtml('極速', selected.stats.speed, 'linear-gradient(90deg, #38bdf8, #2563eb)')}
-                ${this.statBarHtml('爆發', selected.stats.burst, 'linear-gradient(90deg, #fb923c, #ea580c)')}
-                ${this.statBarHtml('爬坡', selected.stats.climb, 'linear-gradient(90deg, #f472b6, #db2777)')}
-                ${this.statBarHtml('體力', selected.stats.stamina, 'linear-gradient(90deg, #4ade80, #16a34a)')}
-                ${this.statBarHtml('抗風', selected.stats.aero, 'linear-gradient(90deg, #22d3ee, #0284c7)')}
-              </div>
-
-              <div class="split-right-actions" style="display:flex;gap:8px;width:100%;">
-                ${gameMode === 'career' ? '<button id="btn-char-train" class="btn btn-green interactive" style="flex:0.85;font-size:15px;padding:10px 12px;white-space:nowrap;">⛰️ 爬坡訓練</button>' : ''}
-                <button id="btn-next-routes" class="btn btn-primary interactive" style="flex:1.25;font-size:17px;padding:10px 16px;white-space:nowrap;">🗺️ 下一步：選賽道 →</button>
-              </div>
+            <div class="mk-bottom-actions">
+              ${gameMode === 'career' ? '<button id="btn-char-train" class="mk-tab-btn mk-pill-green interactive">⛰️ 爬坡訓練</button>' : ''}
+              <button id="btn-next-routes" class="mk-go-btn interactive">
+                <span class="mk-go-ico">🗺️</span>
+                <span class="mk-go-label">下一步：選賽道！</span>
+                <span class="mk-go-flag" aria-hidden="true">🏁</span>
+              </button>
             </div>
-          </div>
+          </footer>
         </div>
       </div>
     `;
@@ -718,6 +912,7 @@ export class GameUI {
       const isMedaled = Boolean(save.medals[r.id]);
       const cls = [
         'map-pin-btn',
+        'mk-map-pin',
         'interactive',
         r.category === 'annual' ? 'pin-annual' : '',
         r.category === 'alpine' ? 'pin-alpine' : '',
@@ -741,58 +936,74 @@ export class GameUI {
     }).join('');
 
     return `
-      <div class="taiwan-map-box">
-        <div class="taiwan-map-title">🇹🇼 台灣賽道互動地圖</div>
-        <div class="taiwan-map-svg-wrap">
-          <svg class="taiwan-map-svg" viewBox="0 0 100 132" aria-hidden="true">
-            <defs>
-              <linearGradient id="twIslandGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#4ade80" />
-                <stop offset="55%" stop-color="#22c55e" />
-                <stop offset="100%" stop-color="#15803d" />
-              </linearGradient>
-            </defs>
-            <!-- Stylized Taiwan Island Silhouette -->
-            <path
-              d="M 60 8
-                 C 67 10, 74 16, 75 24
-                 C 76 34, 71 45, 68 58
-                 C 65 71, 61 84, 57 98
-                 C 55 106, 55 117, 51 124
-                 C 47 123, 45 114, 42 106
-                 C 37 96, 31 85, 28 73
-                 C 25 60, 29 47, 35 35
-                 C 41 24, 49 12, 60 8 Z"
-              fill="url(#twIslandGrad)"
-              stroke="#0f172a"
-              stroke-width="2.6"
-              stroke-linejoin="round"
-            />
-            <!-- Central Mountain Range Spine -->
-            <path
-              d="M 64 24 L 60 44 L 56 66 L 52 92"
-              fill="none"
-              stroke="rgba(255,255,255,0.45)"
-              stroke-width="2.2"
-              stroke-dasharray="4 3"
-              stroke-linecap="round"
-            />
-            <text x="64" y="21" font-size="6.5" font-weight="900" fill="#0f172a" opacity="0.72">北</text>
-            <text x="45" y="54" font-size="6.5" font-weight="900" fill="#0f172a" opacity="0.72">中</text>
-            <text x="39" y="88" font-size="6.5" font-weight="900" fill="#0f172a" opacity="0.72">南</text>
-          </svg>
-          ${pins}
+      <div class="mk-card mk-map-card">
+        <div class="mk-checkered-header">
+          <span class="mk-checkered-pill">🗺️ 台灣賽道互動地圖</span>
         </div>
-        <div class="taiwan-map-legend">
-          <span>🔴 日常練車</span>
-          <span>🟣 高山魔王</span>
-          <span>🟡 年度賽事</span>
+        <div class="mk-map-ocean">
+          <div class="taiwan-map-svg-wrap mk-map-svg-wrap">
+            <svg class="taiwan-map-svg" viewBox="0 0 100 132" aria-hidden="true">
+              <defs>
+                <linearGradient id="twIslandGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#a3e635" />
+                  <stop offset="50%" stop-color="#4ade80" />
+                  <stop offset="100%" stop-color="#16a34a" />
+                </linearGradient>
+                <linearGradient id="twMountainGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#22c55e" />
+                  <stop offset="100%" stop-color="#15803d" />
+                </linearGradient>
+              </defs>
+              <!-- Soft ocean coastline ripple -->
+              <path
+                d="M 60 6 C 68 8, 76 15, 77 24 C 78 35, 73 46, 70 59 C 67 72, 63 85, 59 99 C 57 107, 57 119, 51 126 C 46 125, 43 115, 40 107 C 35 97, 29 86, 26 73 C 23 60, 27 46, 33 34 C 39 22, 48 10, 60 6 Z"
+                fill="rgba(255,255,255,0.45)"
+              />
+              <!-- Stylized Taiwan Island Silhouette -->
+              <path
+                d="M 60 8
+                   C 67 10, 74 16, 75 24
+                   C 76 34, 71 45, 68 58
+                   C 65 71, 61 84, 57 98
+                   C 55 106, 55 117, 51 124
+                   C 47 123, 45 114, 42 106
+                   C 37 96, 31 85, 28 73
+                   C 25 60, 29 47, 35 35
+                   C 41 24, 49 12, 60 8 Z"
+                fill="url(#twIslandGrad)"
+                stroke="#14532d"
+                stroke-width="2.4"
+                stroke-linejoin="round"
+              />
+              <!-- Central Mountain Ridge Relief -->
+              <path
+                d="M 62 18 C 66 32, 64 52, 58 76 C 55 88, 53 100, 51 112 C 46 102, 43 86, 44 68 C 46 48, 52 30, 62 18 Z"
+                fill="url(#twMountainGrad)"
+                opacity="0.58"
+              />
+              <!-- Central Mountain Range Spine -->
+              <path
+                d="M 63 24 L 59 46 L 55 68 L 51 94"
+                fill="none"
+                stroke="rgba(255,255,255,0.55)"
+                stroke-width="2"
+                stroke-dasharray="3.5 2.5"
+                stroke-linecap="round"
+              />
+            </svg>
+            ${pins}
+          </div>
+        </div>
+        <div class="mk-map-legend">
+          <span><i style="background:#38bdf8;"></i>日常練車</span>
+          <span><i style="background:#ef4444;"></i>高山魔王</span>
+          <span><i style="background:#facc15;"></i>年度賽事</span>
         </div>
       </div>
     `;
   }
 
-  // Step 4 / 4: Route / Race Select (with selectable Lap Count for Sun Moon Lake!)
+  // Step 4 / 4: Route / Race Select (Bright Nintendo / Mario Kart Arcade Reference Match!)
   private renderRouteModal(save: SaveData, gameMode: GameMode, selectedLaps: number): void {
     const tabs: Array<{ id: RouteCategory; label: string }> = [
       { id: 'north', label: '北部練車' },
@@ -807,42 +1018,41 @@ export class GameUI {
       .map((r) => {
         const sel = r.id === save.selectedRouteId ? 'selected' : '';
         const medal = save.medals[r.id];
-        const stars = '★'.repeat(r.difficulty) + '☆'.repeat(5 - r.difficulty);
-        const tags: string[] = [];
-        tags.push(
-          `<span class="tag">實距 ${r.realDistanceKm} km（遊戲 ${r.distanceKm.toFixed(1)} km｜${r.compressionRatio}）</span>`,
-        );
-        tags.push(`<span class="tag">⛰️ ${r.elevationStartM}m → ${r.elevationPeakM}m</span>`);
-        tags.push(`<span class="tag">⏱️ 約 ${r.targetDurationMin.toFixed(1)} 分</span>`);
-        if (r.trackCategory === 'annual_race') {
-          tags.push(`<span class="tag tag-annual">🏆 年度賽事・${r.region}</span>`);
-        } else {
-          tags.push(`<span class="tag">${r.region}</span>`);
-        }
-        if (medal) {
-          tags.push(`<span class="tag tag-medal">🏅 最佳第${medal.bestRank}名・${this.formatTime(medal.bestTimeSec)}</span>`);
-        }
+        const starsHtml =
+          `<span class="mk-stars" aria-label="難度 ${r.difficulty} 顆星">` +
+          `<span class="mk-stars-on">${'★'.repeat(r.difficulty)}</span>` +
+          `<span class="mk-stars-off">${'☆'.repeat(5 - r.difficulty)}</span>` +
+          `</span>`;
 
-        const shieldStyle =
-          r.highwayType === 'provincial'
-            ? 'background:#1d4ed8;color:#ffffff;border:2px solid #93c5fd;'
-            : 'background:#ffffff;color:#0f172a;border:2px solid #0f172a;';
-
+        const shieldClass = r.highwayType === 'provincial' ? 'mk-shield-prov' : 'mk-shield-county';
         const segLabels = r.segments.map((s) => s.label).join(' → ');
+        const displayName = r.name.startsWith(r.highwayCode) ? r.name : r.name;
 
         return `
-          <div class="route-card interactive ${sel}" data-route="${r.id}">
-            <div class="route-top">
-              <span class="route-name" style="display:inline-flex;align-items:center;gap:6px;">
-                <span style="font-size:12px;font-weight:900;padding:1px 6px;border-radius:6px;${shieldStyle}">${r.highwayCode}</span>
-                ${r.name}
+          <div class="mk-card mk-track-card route-card interactive ${sel}" data-route="${r.id}">
+            ${sel ? '<span class="mk-selected-badge">★ SELECTED!</span>' : ''}
+            <div class="mk-card-head mk-head-sky">
+              <span class="mk-track-title-wrap">
+                <span class="mk-route-shield ${shieldClass}">${r.highwayCode}</span>
+                <span class="mk-track-title">${displayName}</span>
               </span>
-              <span style="color:#f59e0b;font-weight:900;">${stars}</span>
+              ${starsHtml}
             </div>
-            <div style="font-size:13px;font-weight:700;color:#475569;line-height:1.35;">${r.description}</div>
-            <div class="route-landmarks-line">📍 ${segLabels}</div>
-            <div class="tag-row">${tags.join('')}</div>
-            <div style="font-size:13px;font-weight:900;color:#ca8a04;margin-top:2px;">完賽獎勵：🪙 ${r.rewardCoins}+ 金幣・${r.medalName}</div>
+            <div class="mk-track-body">
+              <p class="mk-track-desc">${r.description}</p>
+              <div class="mk-landmarks-pill">📍 ${segLabels}</div>
+              <div class="mk-dist-line">實距 ${r.realDistanceKm} km（遊戲 ${r.distanceKm.toFixed(1)} km｜${r.compressionRatio}）</div>
+              <div class="mk-pill-row">
+                <span class="mk-info-pill">⛰️ ${r.elevationStartM}m → ${r.elevationPeakM}m</span>
+                <span class="mk-info-pill">⏱️ 約 ${r.targetDurationMin.toFixed(1)} 分</span>
+                <span class="mk-info-pill ${r.trackCategory === 'annual_race' ? 'mk-pill-annual' : ''}">${r.trackCategory === 'annual_race' ? `🏆 年度賽事・${r.region}` : `🏷️ ${r.region}`}</span>
+                ${medal ? `<span class="mk-info-pill mk-pill-medal">🏅 最佳第${medal.bestRank}名・${this.formatTime(medal.bestTimeSec)}</span>` : ''}
+              </div>
+              <div class="mk-reward-row">
+                <span>完賽獎勵：</span>
+                <b>🪙 ${r.rewardCoins}+ 金幣・${r.medalName} 🏅</b>
+              </div>
+            </div>
           </div>
         `;
       })
@@ -854,7 +1064,7 @@ export class GameUI {
 
     const lapSelectorHtml = curRoute.isLapMode
       ? `
-        <div class="lap-selector-bar">
+        <div class="lap-selector-bar mk-lap-bar">
           <span>🔄 繞圈數：</span>
           ${[1, 2, 3]
             .map(
@@ -867,34 +1077,43 @@ export class GameUI {
       : '';
 
     this.root.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-card" style="max-width:960px;">
-          <div class="modal-header">
-            <h2 class="modal-title">🗺️ 步驟 4 / 4・選擇挑戰賽道（${modeLabel}・${curChar.name}）</h2>
-            <button id="btn-back-chars" class="btn btn-small interactive">← 返回車手選擇</button>
+      <div class="mk-menu-screen interactive">
+        ${this.renderMenuBackdropDecor()}
+        <div class="mk-menu-shell">
+          ${this.renderMkHeader({
+            title: `步驟 4 / 4・選擇挑戰賽道（${modeLabel}・${curChar.name}）`,
+            backBtnId: 'btn-back-chars',
+            backBtnLabel: '← 返回車手選擇',
+          })}
+
+          <div class="mk-tab-bar">
+            ${tabs
+              .map(
+                (t) =>
+                  `<button class="tab-btn mk-tab-btn interactive ${t.id === this.activeRouteTab ? 'active' : ''}" data-tab="${t.id}">${t.label}</button>`,
+              )
+              .join('')}
           </div>
-          <div class="modal-body">
-            <div class="tab-bar">
-              ${tabs
-                .map(
-                  (t) =>
-                    `<button class="tab-btn interactive ${t.id === this.activeRouteTab ? 'active' : ''}" data-tab="${t.id}">${t.label}</button>`,
-                )
-                .join('')}
-            </div>
-            <div class="route-map-layout">
+
+          <div class="mk-menu-body mk-route-body">
+            <div class="mk-route-top-grid">
               ${this.renderTaiwanSvgMap(save)}
-              <div class="route-grid">${routeCards}</div>
+              <div class="mk-route-cards-grid">${routeCards}</div>
             </div>
             ${this.renderRoutePreviewTelemetry(curRoute, selectedLaps)}
           </div>
-          <div class="modal-footer">
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-              <span style="font-weight:800;font-size:14px;">目前選擇：${curRoute.name.startsWith(curRoute.highwayCode) ? curRoute.name : `${curRoute.highwayCode} ${curRoute.name}`}（實距 ${curRoute.realDistanceKm} km｜遊戲 ${curRoute.distanceKm.toFixed(1)} km｜壓縮 ${curRoute.compressionRatio}${curRoute.isLapMode ? `・${selectedLaps} 圈` : ''}）</span>
+
+          <footer class="mk-bottom-bar">
+            <div class="mk-bottom-left">
+              <span class="mk-bottom-summary">目前選擇：<b>${curRoute.name.startsWith(curRoute.highwayCode) ? curRoute.name : `${curRoute.highwayCode} ${curRoute.name}`}</b>（實距 ${curRoute.realDistanceKm} km｜遊戲 ${curRoute.distanceKm.toFixed(1)} km｜壓縮 ${curRoute.compressionRatio}${curRoute.isLapMode ? `・${selectedLaps} 圈` : ''}）</span>
               ${lapSelectorHtml}
             </div>
-            <button id="btn-go-ride" class="btn btn-green interactive">🚴 開始挑戰！</button>
-          </div>
+            <button id="btn-go-ride" class="mk-go-btn interactive">
+              <span class="mk-go-ico">🚴</span>
+              <span class="mk-go-label">開始挑戰！</span>
+              <span class="mk-go-flag" aria-hidden="true">🏁</span>
+            </button>
+          </footer>
         </div>
       </div>
     `;
@@ -938,24 +1157,18 @@ export class GameUI {
       this.routePreviewCache.set(route.id, built);
     }
 
-    // 1. Route Map Outline SVG (當站路線地圖輪廓)
+    // 1. Cute Top-Down Illustrated Winding Road Map Thumbnail (當站路線輪廓)
     const pts = built.minimapPoints;
-    const mapSvgW = 148;
-    const mapSvgH = 112;
-    const padX = 14;
-    const padY = 12;
+    const mapSvgW = 190;
+    const mapSvgH = 110;
+    const padX = 20;
+    const padY = 14;
     const plotW = mapSvgW - padX * 2;
     const plotH = mapSvgH - padY * 2;
 
-    const mapSegs: string[] = [];
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p0 = pts[i];
-      const p1 = pts[i + 1];
-      const col = p0.grade > 6 ? '#ef4444' : p0.grade > 3 ? '#f59e0b' : '#22c55e';
-      mapSegs.push(
-        `<line x1="${(padX + p0.x * plotW).toFixed(1)}" y1="${(padY + p0.y * plotH).toFixed(1)}" x2="${(padX + p1.x * plotW).toFixed(1)}" y2="${(padY + p1.y * plotH).toFixed(1)}" stroke="${col}" stroke-width="4" stroke-linecap="round" />`,
-      );
-    }
+    const polyPoints = pts
+      .map((p) => `${(padX + p.x * plotW).toFixed(1)},${(padY + p.y * plotH).toFixed(1)}`)
+      .join(' ');
     const startPt = pts[0] ?? { x: 0.5, y: 0.9, grade: 0 };
     const endPt = pts[pts.length - 1] ?? { x: 0.5, y: 0.1, grade: 0 };
     const sx = (padX + startPt.x * plotW).toFixed(1);
@@ -963,15 +1176,15 @@ export class GameUI {
     const ex = (padX + endPt.x * plotW).toFixed(1);
     const ey = (padY + endPt.y * plotH).toFixed(1);
     const lakeFill = route.isLapMode
-      ? `<polygon points="${pts.map((p) => `${(padX + p.x * plotW).toFixed(1)},${(padY + p.y * plotH).toFixed(1)}`).join(' ')}" fill="rgba(14,165,233,0.22)" />`
+      ? `<polygon points="${polyPoints}" fill="#38bdf8" stroke="#0284c7" stroke-width="2" opacity="0.72" />`
       : '';
 
-    // 2. Elevation Contour & Steepness Profile SVG (等高線／海拔坡度剖面圖)
-    const elevW = 420;
-    const elevH = 112;
-    const ePadL = 38;
+    // 2. Color-Coded Elevation Profile SVG (海拔坡度剖面圖)
+    const elevW = 460;
+    const elevH = 104;
+    const ePadL = 42;
     const ePadR = 14;
-    const ePadT = 14;
+    const ePadT = 12;
     const ePadB = 22;
     const ePlotW = elevW - ePadL - ePadR;
     const ePlotH = elevH - ePadT - ePadB;
@@ -994,7 +1207,6 @@ export class GameUI {
     const toEx = (pct: number) => ePadL + pct * ePlotW;
     const toEy = (y: number) => ePadT + ePlotH - ((y - minY) / ySpan) * (ePlotH * 0.86) - ePlotH * 0.06;
 
-    // Color-coded vertical slope polygons under the elevation curve
     const slopePolys: string[] = [];
     const curveLinePts: string[] = [];
     for (let k = 0; k < samples.length; k++) {
@@ -1009,15 +1221,15 @@ export class GameUI {
         const g = (cur.realGrade + nxt.realGrade) * 0.5;
         const fillCol =
           g > 6.5
-            ? 'rgba(239, 68, 68, 0.62)'
+            ? '#ef4444'
             : g > 3.2
-              ? 'rgba(245, 158, 11, 0.58)'
+              ? '#f59e0b'
               : g < -2.0
-                ? 'rgba(56, 189, 248, 0.5)'
-                : 'rgba(34, 197, 94, 0.52)';
+                ? '#38bdf8'
+                : '#4ade80';
         const baseY = ePadT + ePlotH;
         slopePolys.push(
-          `<polygon points="${cx.toFixed(1)},${baseY} ${cx.toFixed(1)},${cy.toFixed(1)} ${nx.toFixed(1)},${ny.toFixed(1)} ${nx.toFixed(1)},${baseY}" fill="${fillCol}" />`,
+          `<polygon points="${cx.toFixed(1)},${baseY} ${cx.toFixed(1)},${cy.toFixed(1)} ${nx.toFixed(1)},${ny.toFixed(1)} ${nx.toFixed(1)},${baseY}" fill="${fillCol}" opacity="0.88" />`,
         );
       }
     }
@@ -1036,138 +1248,658 @@ export class GameUI {
             : s.wind_mps > 0.1
               ? `逆+${s.wind_mps.toFixed(1)}m/s`
               : '無風';
-        return `<span class="route-seg-chip"><b>${s.order}. ${s.label}</b> ${s.distance_km}km・坡${slopeTxt}・${windTxt}</span>`;
+        return `<span class="mk-seg-pill"><b class="mk-seg-num">${s.order}. ${s.label}</b><span class="mk-seg-meta">${s.distance_km}km・坡${slopeTxt}・${windTxt}</span></span>`;
       })
       .join('');
 
     return `
-      <div class="route-telemetry-strip">
-        <div class="route-outline-card">
-          <div class="route-tele-head">🗺️ 當站路線輪廓${route.isLapMode ? '（閉合環湖）' : ''}</div>
-          <svg class="route-outline-svg" viewBox="0 0 ${mapSvgW} ${mapSvgH}" aria-label="當站路線地圖輪廓">
-            ${lakeFill}
-            ${mapSegs.join('')}
-            <circle cx="${sx}" cy="${sy}" r="6" fill="#22c55e" stroke="#ffffff" stroke-width="2" />
-            <text x="${sx}" y="${(Number(sy) + 3).toFixed(1)}" font-size="7.5" font-weight="900" fill="#ffffff" text-anchor="middle">起</text>
-            ${
-              route.isLapMode
-                ? ''
-                : `<circle cx="${ex}" cy="${ey}" r="6" fill="#ef4444" stroke="#ffffff" stroke-width="2" />
-                   <text x="${ex}" y="${(Number(ey) + 3).toFixed(1)}" font-size="7.5" font-weight="900" fill="#ffffff" text-anchor="middle">終</text>`
-            }
-          </svg>
+      <div class="mk-card mk-telemetry-panel">
+        <div class="mk-outline-col">
+          <div class="mk-checkered-header">
+            <span class="mk-checkered-pill">📈 當站路線輪廓${route.isLapMode ? '（環湖）' : ''}</span>
+          </div>
+          <div class="mk-outline-thumb-wrap">
+            <svg class="mk-outline-svg" viewBox="0 0 ${mapSvgW} ${mapSvgH}" aria-label="當站路線地圖輪廓">
+              <defs>
+                <linearGradient id="mkMeadowBg" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#86efac" />
+                  <stop offset="100%" stop-color="#4ade80" />
+                </linearGradient>
+              </defs>
+              <!-- Sunny grassy hills & cute cartoon trees -->
+              <rect x="0" y="0" width="${mapSvgW}" height="${mapSvgH}" rx="8" fill="url(#mkMeadowBg)" />
+              <ellipse cx="32" cy="96" rx="46" ry="20" fill="#22c55e" opacity="0.45" />
+              <ellipse cx="160" cy="24" rx="42" ry="18" fill="#bef264" opacity="0.45" />
+              <g fill="#15803d" opacity="0.85">
+                <circle cx="16" cy="24" r="7" /><circle cx="24" cy="20" r="6" />
+                <circle cx="170" cy="86" r="8" /><circle cx="160" cy="92" r="6" />
+                <circle cx="14" cy="84" r="6" /><circle cx="174" cy="20" r="6" />
+              </g>
+              <g fill="#22c55e" opacity="0.9">
+                <circle cx="15" cy="22" r="5" /><circle cx="23" cy="18" r="4.5" />
+                <circle cx="169" cy="84" r="6" /><circle cx="159" cy="90" r="4.5" />
+              </g>
+              ${lakeFill}
+              <!-- Winding cartoon asphalt road -->
+              <polyline points="${polyPoints}" fill="none" stroke="#1e293b" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="${polyPoints}" fill="none" stroke="#ffffff" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="${polyPoints}" fill="none" stroke="#64748b" stroke-width="8.2" stroke-linecap="round" stroke-linejoin="round" />
+              <polyline points="${polyPoints}" fill="none" stroke="#fde047" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round" stroke-linejoin="round" />
+              <!-- Start Pin (Blue) & Finish Pin (Red) -->
+              <circle cx="${sx}" cy="${sy}" r="6.5" fill="#2563eb" stroke="#ffffff" stroke-width="2.2" />
+              <circle cx="${sx}" cy="${sy}" r="2.2" fill="#ffffff" />
+              ${
+                route.isLapMode
+                  ? ''
+                  : `<circle cx="${ex}" cy="${ey}" r="6.5" fill="#ef4444" stroke="#ffffff" stroke-width="2.2" />
+                     <circle cx="${ex}" cy="${ey}" r="2.2" fill="#ffffff" />`
+              }
+            </svg>
+          </div>
         </div>
 
-        <div class="route-elevation-card">
-          <div class="route-tele-head">
-            <span>📈 海拔 ${route.elevationStartM}m → ${route.elevationPeakM}m・${totalDistLabel}</span>
-            <span class="route-grade-legend">
-              <i style="background:#22c55e;"></i>平路
-              <i style="background:#f59e0b;"></i>緩坡
-              <i style="background:#ef4444;"></i>陡坡
+        <div class="mk-elev-col">
+          <div class="mk-elev-head">
+            <span>⛰️ 海拔 ${route.elevationStartM}m → ${route.elevationPeakM}m・${totalDistLabel}</span>
+            <span class="mk-grade-legend">
+              <span><i style="background:#4ade80;"></i>平路</span>
+              <span><i style="background:#fb923c;"></i>緩坡</span>
+              <span><i style="background:#ef4444;"></i>陡坡</span>
             </span>
           </div>
-          <svg class="route-elev-svg" viewBox="0 0 ${elevW} ${elevH}" aria-label="海拔坡度剖面圖">
-            <!-- Horizontal contour gridlines -->
-            <line x1="${ePadL}" y1="${ePadT + 4}" x2="${elevW - ePadR}" y2="${ePadT + 4}" stroke="rgba(148,163,184,0.35)" stroke-dasharray="3 3" />
-            <line x1="${ePadL}" y1="${(ePadT + ePlotH * 0.5).toFixed(1)}" x2="${elevW - ePadR}" y2="${(ePadT + ePlotH * 0.5).toFixed(1)}" stroke="rgba(148,163,184,0.35)" stroke-dasharray="3 3" />
-            <line x1="${ePadL}" y1="${ePadT + ePlotH}" x2="${elevW - ePadR}" y2="${ePadT + ePlotH}" stroke="rgba(148,163,184,0.55)" />
-            <text x="${ePadL - 4}" y="${ePadT + 7}" font-size="8.5" font-weight="800" fill="#cbd5e1" text-anchor="end">${route.elevationPeakM}m</text>
-            <text x="${ePadL - 4}" y="${(ePadT + ePlotH * 0.5 + 3).toFixed(1)}" font-size="8.5" font-weight="800" fill="#94a3b8" text-anchor="end">${midElev}m</text>
-            <text x="${ePadL - 4}" y="${ePadT + ePlotH}" font-size="8.5" font-weight="800" fill="#cbd5e1" text-anchor="end">${route.elevationStartM}m</text>
+          <svg class="mk-elev-svg" viewBox="0 0 ${elevW} ${elevH}" aria-label="海拔坡度剖面圖">
+            <line x1="${ePadL}" y1="${ePadT + 4}" x2="${elevW - ePadR}" y2="${ePadT + 4}" stroke="rgba(255,255,255,0.28)" stroke-dasharray="3 3" />
+            <line x1="${ePadL}" y1="${(ePadT + ePlotH * 0.5).toFixed(1)}" x2="${elevW - ePadR}" y2="${(ePadT + ePlotH * 0.5).toFixed(1)}" stroke="rgba(255,255,255,0.28)" stroke-dasharray="3 3" />
+            <line x1="${ePadL}" y1="${ePadT + ePlotH}" x2="${elevW - ePadR}" y2="${ePadT + ePlotH}" stroke="rgba(255,255,255,0.65)" />
+            <text x="${ePadL - 5}" y="${ePadT + 7}" font-size="9" font-weight="800" fill="#e0f2fe" text-anchor="end">${route.elevationPeakM}m</text>
+            <text x="${ePadL - 5}" y="${(ePadT + ePlotH * 0.5 + 3).toFixed(1)}" font-size="9" font-weight="800" fill="#bae6fd" text-anchor="end">${midElev}m</text>
+            <text x="${ePadL - 5}" y="${ePadT + ePlotH}" font-size="9" font-weight="800" fill="#e0f2fe" text-anchor="end">${route.elevationStartM}m</text>
             ${slopePolys.join('')}
-            <polyline points="${curveLinePts.join(' ')}" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
-            <text x="${ePadL}" y="${elevH - 5}" font-size="8.5" font-weight="900" fill="#86efac">起點：${route.segments[0]?.label ?? '起點'}</text>
-            <text x="${elevW - ePadR}" y="${elevH - 5}" font-size="8.5" font-weight="900" fill="#fde047" text-anchor="end">終點：${route.segments[route.segments.length - 1]?.label ?? '終點'}</text>
+            <polyline points="${curveLinePts.join(' ')}" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />
+            <text x="${ePadL}" y="${elevH - 5}" font-size="9" font-weight="900" fill="#bbf7d0">起點：${route.segments[0]?.label ?? '起點'}</text>
+            <text x="${elevW - ePadR}" y="${elevH - 5}" font-size="9" font-weight="900" fill="#fef08a" text-anchor="end">終點：${route.segments[route.segments.length - 1]?.label ?? '終點'}</text>
           </svg>
-          <div class="route-seg-list">${segChipsHtml}</div>
+          <div class="mk-seg-list">${segChipsHtml}</div>
         </div>
       </div>
     `;
   }
 
-  private renderBikePreviewSvg(
-    paintColor: ReturnType<typeof getPaintColorById>,
-    finishId: PaintFinishId,
-    wheelSpecialty: 'balanced' | 'climb' | 'aero',
-    lighting: 'noon' | 'sunset' | 'night',
+  private solveFlatSpeedKmh(ftpWatts: number, totalMassKg: number, cda: number): number {
+    const pWheel = Math.max(120, ftpWatts * 0.97);
+    const kAero = 0.5 * 1.225 * Math.max(0.16, cda);
+    const kRoll = 0.0045 * Math.max(45, totalMassKg) * 9.80665;
+    let v = 10.5;
+    for (let i = 0; i < 12; i++) {
+      const f = kAero * v * v * v + kRoll * v - pWheel;
+      const df = 3 * kAero * v * v + kRoll;
+      v = Math.max(4, v - f / Math.max(0.01, df));
+    }
+    return v * 3.6;
+  }
+
+  private computeBuildTelemetry(
+    char: ReturnType<typeof getCharacterById>,
+    bike: BikeCatalogItem,
+    wheel: WheelCatalogItem,
+    save: SaveData,
+  ): {
+    bikeWeightKg: number;
+    totalMassKg: number;
+    effectiveCda: number;
+    flatSpeedKmh: number;
+    climbWPerKg: number;
+    crosswindStability: number;
+    sprintMult: number;
+  } {
+    const boost = save.trainingBoosts?.[char.id];
+    const ftp = char.physics.ftpWatts + (boost?.ftpBonus ?? 0);
+    const bikeWeightKg = Math.max(6.3, bike.bikeWeightKg - wheel.weightReductionKg);
+    const totalMassKg = char.physics.weightKg + bikeWeightKg;
+    const effectiveCda = Math.max(
+      0.18,
+      char.physics.cda * (1 - bike.aeroDragReduction) * (1 - wheel.aeroDragReduction),
+    );
+    const flatSpeedKmh = this.solveFlatSpeedKmh(ftp, totalMassKg, effectiveCda);
+    const climbWPerKg = (ftp * (1 + bike.climbBonus * 0.35)) / totalMassKg;
+    const crosswindStability = Math.round(bike.crosswindStability * 0.35 + wheel.crosswindStability * 0.65);
+    const sprintMult =
+      (char.physics.sprintMultiplier + (boost?.sprintBonus ?? 0)) *
+      (1 + wheel.sprintBurstBonus + bike.burstBonus);
+    return {
+      bikeWeightKg,
+      totalMassKg,
+      effectiveCda,
+      flatSpeedKmh,
+      climbWPerKg,
+      crosswindStability,
+      sprintMult,
+    };
+  }
+
+  private formatStatDelta(
+    diff: number,
+    unit: string,
+    decimals: number,
+    lowerIsBetter = false,
   ): string {
-    const isDeepRim = wheelSpecialty === 'aero';
-    const rimThick = isDeepRim ? 9 : wheelSpecialty === 'climb' ? 4.5 : 6.5;
-    const bgGrad =
-      lighting === 'night'
-        ? 'linear-gradient(160deg, #0b1437 0%, #1e295e 60%, #312e81 100%)'
-        : lighting === 'sunset'
-          ? 'linear-gradient(160deg, #1e40af 0%, #ea580c 55%, #fde047 100%)'
-          : 'linear-gradient(160deg, #0284c7 0%, #38bdf8 52%, #e0f2fe 100%)';
+    const threshold = decimals === 0 ? 0.5 : Math.pow(10, -decimals) * 0.5;
+    if (Math.abs(diff) < threshold) {
+      return '<span class="garage-delta-tag flat">—</span>';
+    }
+    const isGood = lowerIsBetter ? diff < 0 : diff > 0;
+    const sign = diff > 0 ? '+' : '';
+    const cls = isGood ? 'pos' : 'neg';
+    return `<span class="garage-delta-tag ${cls}">${sign}${diff.toFixed(decimals)}${unit}</span>`;
+  }
+
+  private buildCelRoadBikeSvg(opts: {
+    idPrefix: string;
+    bike: BikeCatalogItem;
+    wheel: WheelCatalogItem;
+    primaryHex: string;
+    secondaryHex: string;
+    highlightHex: string;
+    rimHex: string;
+    finishId: PaintFinishId;
+    patternId?: PaintPatternId;
+    stickers?: BikeStickersConfig;
+    lighting: 'noon' | 'sunset' | 'night';
+    forceTriSpoke?: boolean;
+    compact?: boolean;
+  }): string {
+    const {
+      idPrefix,
+      bike,
+      wheel,
+      primaryHex,
+      secondaryHex,
+      highlightHex,
+      rimHex,
+      finishId,
+      patternId = 'solid',
+      stickers,
+      lighting,
+      forceTriSpoke = false,
+      compact = false,
+    } = opts;
+
+    const rimDepthMm = wheel.rimDepthMm;
+    const isDeepCarbon = rimDepthMm >= 45 || Boolean(bike.isAeroLegend);
+    const isAlloyWheel = wheel.tier === 1 && !forceTriSpoke && !bike.isAeroLegend;
+    const isTriSpoke = forceTriSpoke || wheel.tier >= 2 || rimDepthMm >= 35 || Boolean(bike.isAeroLegend);
+    const rimThick = isDeepCarbon ? (rimDepthMm >= 58 ? 8.6 : 7.4) : rimDepthMm >= 33 ? 5.8 : 4.4;
+
+    const profile = bike.tubeProfile;
+    const isAeroFrame = profile === 'aero_pro' || Boolean(bike.isAeroLegend);
+    const isClimbFrame = profile === 'climb_sl';
+    const isAlloyFrame = profile === 'alloy_round';
 
     const frameFill =
       finishId === 'chameleon'
-        ? 'url(#bikeChameleonGrad)'
-        : finishId === 'glossy'
-          ? 'url(#bikeGlossGrad)'
-          : paintColor.primaryHex;
+        ? `url(#${idPrefix}-chameleonGrad)`
+        : finishId === 'matte'
+          ? `url(#${idPrefix}-matteGrad)`
+          : `url(#${idPrefix}-glossGrad)`;
 
-    const specOpacity = finishId === 'matte' ? '0.14' : finishId === 'chameleon' ? '0.88' : '0.82';
+    const specOpacity = finishId === 'matte' ? '0.24' : finishId === 'chameleon' ? '0.96' : '0.92';
     const specColor =
-      lighting === 'night' ? '#fef08a' : lighting === 'sunset' ? '#fed7aa' : '#ffffff';
+      lighting === 'night' ? '#fef08a' : lighting === 'sunset' ? '#fff7ed' : '#ffffff';
+
+    const seatStayJoinY = isAeroFrame ? 63 : 51;
+    const downTubeHalf = isAeroFrame ? 4.8 : isClimbFrame ? 3.2 : 3.9;
+    const topTubeHalf = isAeroFrame ? 3.4 : isClimbFrame ? 2.4 : 2.9;
+
+    const rotorOuter =
+      wheel.rotorStyle === 'pro_dark' ? '#334155' : wheel.rotorStyle === 'cooling' ? '#e2e8f0' : '#cbd5e1';
+    const rotorSpider =
+      wheel.rotorStyle === 'pro_dark' ? '#090d1a' : wheel.rotorStyle === 'cooling' ? '#64748b' : '#475569';
+
+    // Helper: Polar point around wheel center
+    const pt = (cx: number, cy: number, r: number, deg: number): [number, number] => {
+      const rad = (deg * Math.PI) / 180;
+      return [cx + Math.cos(rad) * r, cy + Math.sin(rad) * r];
+    };
+
+    // Helper: Render either stylized cel-shaded 3-spoke aero road wheel OR crisp bladed-spoke road wheel
+    const renderWheel = (cx: number, cy: number, wheelTag: string, rotOffsetDeg: number): string => {
+      const tireR = 37.5;
+      const purpleLipR = 34.3;
+      const rimCenterR = 33.2 - rimThick * 0.5;
+      const innerRimR = Math.max(22, 33.2 - rimThick);
+
+      // Curved arc paths for clean white road tire sidewall lettering (strictly right-side-up)
+      const [tlx1, tly1] = pt(cx, cy, tireR - 0.1, -152);
+      const [tlx2, tly2] = pt(cx, cy, tireR - 0.1, -98);
+      const [brx1, bry1] = pt(cx, cy, tireR + 0.3, 82);
+      const [brx2, bry2] = pt(cx, cy, tireR + 0.3, 22);
+
+      let spokesSvg = '';
+      if (isTriSpoke) {
+        // Bold sculpted 3-spoke aero blades inspired by reference anime style
+        const blades: string[] = [];
+        for (let k = 0; k < 3; k++) {
+          const baseA = rotOffsetDeg + k * 120;
+          const [h1x, h1y] = pt(cx, cy, 7.2, baseA - 18);
+          const [h2x, h2y] = pt(cx, cy, 7.2, baseA + 18);
+          const [m1x, m1y] = pt(cx, cy, innerRimR * 0.54, baseA - 7);
+          const [m2x, m2y] = pt(cx, cy, innerRimR * 0.54, baseA + 12);
+          const [e1x, e1y] = pt(cx, cy, innerRimR + 1.4, baseA - 11);
+          const [e2x, e2y] = pt(cx, cy, innerRimR + 1.4, baseA + 16);
+          const [sp1x, sp1y] = pt(cx, cy, 10.5, baseA - 7);
+          const [sp2x, sp2y] = pt(cx, cy, innerRimR - 1.2, baseA - 4);
+          blades.push(`
+            <path d="M ${h1x.toFixed(1)} ${h1y.toFixed(1)} Q ${m1x.toFixed(1)} ${m1y.toFixed(1)}, ${e1x.toFixed(1)} ${e1y.toFixed(1)} L ${e2x.toFixed(1)} ${e2y.toFixed(1)} Q ${m2x.toFixed(1)} ${m2y.toFixed(1)}, ${h2x.toFixed(1)} ${h2y.toFixed(1)} Z"
+              fill="url(#${idPrefix}-triSpokeGrad)" stroke="#090d1a" stroke-width="1.65" stroke-linejoin="round" />
+            <line x1="${sp1x.toFixed(1)}" y1="${sp1y.toFixed(1)}" x2="${sp2x.toFixed(1)}" y2="${sp2y.toFixed(1)}"
+              stroke="rgba(255,255,255,0.72)" stroke-width="1.35" stroke-linecap="round" />
+          `);
+        }
+        spokesSvg = blades.join('');
+      } else {
+        const lines: string[] = [];
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + (rotOffsetDeg * Math.PI) / 180;
+          const x2 = cx + Math.cos(a) * (innerRimR + 1);
+          const y2 = cy + Math.sin(a) * (innerRimR + 1);
+          lines.push(
+            `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#cbd5e1" stroke-width="1.0" opacity="0.78" />`,
+          );
+        }
+        spokesSvg = lines.join('');
+      }
+
+      // Upper-left cel-shaded specular arc on rim
+      const [sx1, sy1] = pt(cx, cy, rimCenterR, -148);
+      const [sx2, sy2] = pt(cx, cy, rimCenterR, -74);
+      // Warm ground bounce reflection arc on bottom of rim
+      const [gx1, gy1] = pt(cx, cy, purpleLipR, 62);
+      const [gx2, gy2] = pt(cx, cy, purpleLipR, 118);
+
+      return `
+        <g>
+          <defs>
+            <path id="${idPrefix}-twTop-${wheelTag}" d="M ${tlx1.toFixed(1)} ${tly1.toFixed(1)} A ${tireR} ${tireR} 0 0 1 ${tlx2.toFixed(1)} ${tly2.toFixed(1)}" />
+            <path id="${idPrefix}-twBot-${wheelTag}" d="M ${brx1.toFixed(1)} ${bry1.toFixed(1)} A ${tireR} ${tireR} 0 0 0 ${brx2.toFixed(1)} ${bry2.toFixed(1)}" />
+          </defs>
+          <!-- Spokes / Stylized 3-Spoke Aero Blades -->
+          ${spokesSvg}
+          <!-- Deep-Section / Alloy Rim Body with Dark Anime Ink Outline -->
+          <circle cx="${cx}" cy="${cy}" r="${rimCenterR.toFixed(1)}" fill="none" stroke="#090d1a" stroke-width="${(rimThick + 2.4).toFixed(1)}" />
+          <circle cx="${cx}" cy="${cy}" r="${rimCenterR.toFixed(1)}" fill="none" stroke="${isAlloyWheel ? '#cbd5e1' : `url(#${idPrefix}-rimBodyGrad)`}" stroke-width="${rimThick.toFixed(1)}" />
+          <!-- Bold Purple/Magenta Metallic Outer Rim Lip (Reference Signature Accent) -->
+          <circle cx="${cx}" cy="${cy}" r="${purpleLipR.toFixed(1)}" fill="none" stroke="url(#${idPrefix}-purpleRimGrad)" stroke-width="2.2" />
+          <!-- Slim 700c Slick Road Tire with Crisp Dark Ink Outline -->
+          <circle cx="${cx}" cy="${cy}" r="${tireR.toFixed(1)}" fill="none" stroke="#090d1a" stroke-width="5.6" />
+          <circle cx="${cx}" cy="${cy}" r="${tireR.toFixed(1)}" fill="none" stroke="#181822" stroke-width="3.6" />
+          <!-- Clean White Tire Sidewall Lettering -->
+          ${
+            compact
+              ? ''
+              : `
+                <text font-size="3.9" font-weight="900" fill="rgba(248, 250, 252, 0.9)" letter-spacing="0.55" font-family="sans-serif">
+                  <textPath href="#${idPrefix}-twTop-${wheelTag}" startOffset="12%">TW-PRO</textPath>
+                </text>
+                <text font-size="3.7" font-weight="900" fill="rgba(248, 250, 252, 0.86)" letter-spacing="0.45" font-family="sans-serif">
+                  <textPath href="#${idPrefix}-twBot-${wheelTag}" startOffset="8%">AERO-700</textPath>
+                </text>
+              `
+          }
+          <!-- Cel-Shaded Rim Specular Arc & Ground Bounce Glow -->
+          <path d="M ${sx1.toFixed(1)} ${sy1.toFixed(1)} A ${rimCenterR.toFixed(1)} ${rimCenterR.toFixed(1)} 0 0 1 ${sx2.toFixed(1)} ${sy2.toFixed(1)}"
+            fill="none" stroke="rgba(255,255,255,0.82)" stroke-width="1.6" stroke-linecap="round" />
+          <path d="M ${gx1.toFixed(1)} ${gy1.toFixed(1)} A ${purpleLipR.toFixed(1)} ${purpleLipR.toFixed(1)} 0 0 1 ${gx2.toFixed(1)} ${gy2.toFixed(1)}"
+            fill="none" stroke="${lighting === 'night' ? '#67e8f9' : '#fef08a'}" stroke-width="2.0" stroke-linecap="round" opacity="0.88" />
+        </g>
+      `;
+    };
+
+    const routingOverlay = isAlloyFrame
+      ? `
+        <path d="M 186 46 Q 168 58, 126 92" fill="none" stroke="#090d1a" stroke-width="1.4" stroke-dasharray="2.5 1.5" opacity="0.85" />
+        <path d="M 184 44 Q 145 50, 110 51" fill="none" stroke="#090d1a" stroke-width="1.2" opacity="0.8" />
+      `
+      : profile === 'carbon_semi'
+        ? `
+          <path d="M 188 42 Q 181 47, 175 53" fill="none" stroke="#090d1a" stroke-width="1.5" opacity="0.88" />
+          <circle cx="175" cy="53" r="1.8" fill="#090d1a" />
+        `
+        : '';
+
+    const matteWeaveOverlay =
+      finishId === 'matte'
+        ? `
+          <g opacity="0.46">
+            <polygon points="122,${(100 - downTubeHalf).toFixed(1)} 184,${(55 - downTubeHalf * 0.85).toFixed(1)} 187,${(59 + downTubeHalf * 0.7).toFixed(1)} 125,${(103 + downTubeHalf * 0.5).toFixed(1)}" fill="url(#${idPrefix}-matteWeave)" />
+            <polygon points="109,${(48 - topTubeHalf * 0.7).toFixed(1)} 182,${(43 - topTubeHalf * 0.8).toFixed(1)} 183,${(44 + topTubeHalf * 0.85).toFixed(1)} 110,${(49 + topTubeHalf * 0.8).toFixed(1)}" fill="url(#${idPrefix}-matteWeave)" />
+          </g>
+        `
+        : '';
+
+    const patternDefs = buildBikePatternDefsSvg(
+      idPrefix,
+      patternId,
+      primaryHex,
+      secondaryHex,
+      highlightHex,
+      rimHex,
+    );
+    const patternFillRef = getPatternFillRef(idPrefix, patternId);
+
+    const frameTubesPolygons = `
+      <polygon points="66,98.2 122,96.4 122,103.6 66,101.8" />
+      <polygon points="65,98.5 112,${(seatStayJoinY - 1.6).toFixed(1)} 114,${(seatStayJoinY + 2.4).toFixed(1)} 67,101.5" />
+      <polygon points="118.5,100 125.5,100 111.5,48 105.5,48" />
+      <polygon points="119,${(100 - downTubeHalf * 0.95).toFixed(1)} 183,${(54 - downTubeHalf * 0.8).toFixed(1)} 187,${(58 + downTubeHalf * 0.72).toFixed(1)} 125,${(103 + downTubeHalf * 0.55).toFixed(1)}" />
+      <polygon points="107,${(48 - topTubeHalf * 0.75).toFixed(1)} 182,${(42.5 - topTubeHalf * 0.85).toFixed(1)} 184,${(44.5 + topTubeHalf * 0.9).toFixed(1)} 109,${(50 + topTubeHalf * 0.8).toFixed(1)}" />
+      <polygon points="180.5,40.5 186.8,41.2 189.2,58.5 182.6,58.5" />
+    `;
+
+    const patternOverlaySvg = patternFillRef
+      ? `<rect x="60" y="36" width="136" height="76" fill="${patternFillRef}" clip-path="url(#${idPrefix}-frameClip)" opacity="${finishId === 'matte' ? '0.84' : '0.94'}" />`
+      : '';
+
+    const stickersOverlaySvg = renderBikeSvgStickers(stickers, compact);
+
+    const flareCore = lighting === 'night' ? '#e0f2fe' : '#fffbeb';
+    const flareMid = lighting === 'night' ? '#e879f9' : '#fde047';
+    const flareEdge = lighting === 'night' ? '#22d3ee' : '#fb923c';
 
     return `
-      <div class="garage-live-bike-stage" style="background:${bgGrad};">
+      <svg class="garage-live-bike-svg ${finishId === 'chameleon' ? 'chameleon-tilt' : ''}" ${compact ? '' : 'id="garage-bike-svg"'} viewBox="0 0 280 158" aria-label="公路車賽璐璐動漫預覽">
+        <defs>
+          <!-- Cel-Shaded Frame Glossy / Matte / Chameleon Gradients -->
+          <linearGradient id="${idPrefix}-glossGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+            <stop offset="0%" stop-color="${highlightHex}" />
+            <stop offset="28%" stop-color="${primaryHex}" />
+            <stop offset="72%" stop-color="${primaryHex}" />
+            <stop offset="100%" stop-color="${secondaryHex}" />
+          </linearGradient>
+          <linearGradient id="${idPrefix}-matteGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="${primaryHex}" />
+            <stop offset="100%" stop-color="${secondaryHex}" />
+          </linearGradient>
+          <linearGradient id="${idPrefix}-chameleonGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#22d3ee" />
+            <stop offset="35%" stop-color="#a855f7" />
+            <stop offset="70%" stop-color="#ec4899" />
+            <stop offset="100%" stop-color="#facc15" />
+          </linearGradient>
+
+          <!-- Signature Bold Purple/Magenta Metallic Fork & Rim Accents (from reference) -->
+          <linearGradient id="${idPrefix}-purpleForkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#fdf4ff" />
+            <stop offset="24%" stop-color="#e879f9" />
+            <stop offset="62%" stop-color="#9333ea" />
+            <stop offset="100%" stop-color="#4c1d95" />
+          </linearGradient>
+          <linearGradient id="${idPrefix}-purpleRimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#f5d0fe" />
+            <stop offset="45%" stop-color="#d946ef" />
+            <stop offset="100%" stop-color="#7e22ce" />
+          </linearGradient>
+
+          <!-- Cel-Shaded Cyan-Teal / Rim-Harmonized Tri-Spoke & Deep Rim Gradients -->
+          <linearGradient id="${idPrefix}-triSpokeGrad" x1="10%" y1="0%" x2="90%" y2="100%">
+            <stop offset="0%" stop-color="#67e8f9" />
+            <stop offset="38%" stop-color="${bike.isAeroLegend ? '#06b6d4' : rimHex}" />
+            <stop offset="100%" stop-color="#0e4d64" />
+          </linearGradient>
+          <linearGradient id="${idPrefix}-rimBodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#22d3ee" />
+            <stop offset="52%" stop-color="#0891b2" />
+            <stop offset="100%" stop-color="#0f2942" />
+          </linearGradient>
+
+          <!-- Glowing Ground Light Reflection Streak under Tires -->
+          <radialGradient id="${idPrefix}-groundFlare" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="${flareCore}" stop-opacity="0.98" />
+            <stop offset="34%" stop-color="${flareMid}" stop-opacity="0.82" />
+            <stop offset="68%" stop-color="${flareEdge}" stop-opacity="0.38" />
+            <stop offset="100%" stop-color="${flareEdge}" stop-opacity="0" />
+          </radialGradient>
+
+          <pattern id="${idPrefix}-matteWeave" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="3" height="3" fill="rgba(255,255,255,0.22)" />
+            <rect x="3" y="3" width="3" height="3" fill="rgba(0,0,0,0.28)" />
+          </pattern>
+
+          <clipPath id="${idPrefix}-frameClip">
+            ${frameTubesPolygons}
+          </clipPath>
+          ${patternDefs}
+        </defs>
+
+        <!-- Ground Contact Shadow & Luminous Anime Ground Light Reflections -->
+        <ellipse cx="139" cy="142" rx="108" ry="6.5" fill="rgba(9, 13, 26, 0.42)" />
+        <ellipse cx="66" cy="141" rx="40" ry="6.2" fill="url(#${idPrefix}-groundFlare)" />
+        <ellipse cx="212" cy="141" rx="44" ry="6.6" fill="url(#${idPrefix}-groundFlare)" />
+        <line x1="22" y1="141.5" x2="258" y2="141.5" stroke="${flareCore}" stroke-width="1.3" opacity="0.58" stroke-linecap="round" />
+
+        <!-- Rear & Front Road Wheels (Slim 700c Tires + White Sidewall Lettering + Purple Lip + Tri-Spoke/Bladed) -->
+        ${renderWheel(66, 100, 'r', -100)}
+        ${renderWheel(212, 100, 'f', -78)}
+
+        <!-- Detailed Slotted Disc Brake Rotors (Front & Rear) with Purple/Cyan Anodized Center-Lock -->
+        <g>
+          <circle cx="66" cy="100" r="11.8" fill="none" stroke="#090d1a" stroke-width="3.4" />
+          <circle cx="66" cy="100" r="11.8" fill="none" stroke="${rotorOuter}" stroke-width="2.0" stroke-dasharray="3.2 1.6" />
+          <circle cx="66" cy="100" r="7.2" fill="${rotorSpider}" stroke="#090d1a" stroke-width="1.3" />
+          <circle cx="66" cy="100" r="4.0" fill="#e879f9" stroke="#090d1a" stroke-width="1.0" />
+
+          <circle cx="212" cy="100" r="11.8" fill="none" stroke="#090d1a" stroke-width="3.4" />
+          <circle cx="212" cy="100" r="11.8" fill="none" stroke="${rotorOuter}" stroke-width="2.0" stroke-dasharray="3.2 1.6" />
+          <circle cx="212" cy="100" r="7.2" fill="${rotorSpider}" stroke="#090d1a" stroke-width="1.3" />
+          <circle cx="212" cy="100" r="4.0" fill="#e879f9" stroke="#090d1a" stroke-width="1.0" />
+          <circle cx="212" cy="100" r="1.9" fill="#f8fafc" />
+        </g>
+
+        <!-- Stepped Rear Cassette, Metallic Chain & Anime Rear Derailleur -->
+        <g>
+          <circle cx="66" cy="100" r="9.4" fill="#475569" stroke="#090d1a" stroke-width="1.2" />
+          <circle cx="66" cy="100" r="6.6" fill="#94a3b8" stroke="#090d1a" stroke-width="1.0" />
+          <circle cx="66" cy="100" r="3.8" fill="#e2e8f0" stroke="#090d1a" stroke-width="0.9" />
+          <line x1="66" y1="91" x2="122" y2="89" stroke="#090d1a" stroke-width="2.6" />
+          <line x1="66" y1="91" x2="122" y2="89" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="3 1.5" />
+          <line x1="69" y1="111" x2="122" y2="109" stroke="#090d1a" stroke-width="2.6" />
+          <line x1="69" y1="111" x2="122" y2="109" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="3 1.5" />
+          <path d="M 66 100 L 71 114 L 64 117" fill="none" stroke="#090d1a" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M 66 100 L 71 114 L 64 117" fill="none" stroke="#9333ea" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="71" cy="114" r="2.3" fill="#e879f9" stroke="#090d1a" stroke-width="1.0" />
+        </g>
+
+        <!-- Sculpted Aerodynamic Road Frame (Crisp Dark Anime Ink Outlines + Cel-Shaded Polygons) -->
+        <g stroke="#090d1a" stroke-linejoin="round" stroke-linecap="round">
+          <!-- Chainstays -->
+          <polygon points="66,98.2 122,96.4 122,103.6 66,101.8" fill="${frameFill}" stroke-width="2.1" />
+          <!-- Dropped Aero Seatstays -->
+          <polygon points="65,98.5 112,${(seatStayJoinY - 1.6).toFixed(1)} 114,${(seatStayJoinY + 2.4).toFixed(1)} 67,101.5" fill="${frameFill}" stroke-width="2.0" />
+          <!-- Aero Seatpost -->
+          <polygon points="105.5,48 110.5,48.5 106.5,29.5 101.5,29.5" fill="#1e293b" stroke-width="2.0" />
+          <line x1="104.2" y1="45" x2="102.5" y2="32" stroke="rgba(255,255,255,0.6)" stroke-width="1.1" />
+          <!-- Seat Tube -->
+          <polygon points="118.5,100 125.5,100 111.5,48 105.5,48" fill="${frameFill}" stroke-width="2.2" />
+          <!-- Aero Down Tube -->
+          <polygon points="119,${(100 - downTubeHalf * 0.95).toFixed(1)} 183,${(54 - downTubeHalf * 0.8).toFixed(1)} 187,${(58 + downTubeHalf * 0.72).toFixed(1)} 125,${(103 + downTubeHalf * 0.55).toFixed(1)}"
+            fill="${frameFill}" stroke-width="2.3" />
+          <!-- Top Tube -->
+          <polygon points="107,${(48 - topTubeHalf * 0.75).toFixed(1)} 182,${(42.5 - topTubeHalf * 0.85).toFixed(1)} 184,${(44.5 + topTubeHalf * 0.9).toFixed(1)} 109,${(50 + topTubeHalf * 0.8).toFixed(1)}"
+            fill="${frameFill}" stroke-width="2.2" />
+          <!-- Head Tube -->
+          <polygon points="180.5,40.5 186.8,41.2 189.2,58.5 182.6,58.5" fill="${frameFill}" stroke-width="2.2" />
+          <!-- Custom Paint Pattern Clipped to Frame Tubes -->
+          ${patternOverlaySvg}
+          <!-- Re-stroke crisp dark ink outlines over pattern so tube edges stay razor sharp -->
+          ${patternOverlaySvg ? `<g fill="none" stroke="#090d1a" stroke-width="2.0">${frameTubesPolygons}</g>` : ''}
+          <!-- Purple/Magenta Anodized Headset Cap -->
+          <rect x="180.2" y="38.2" width="7.2" height="3.2" rx="1.2" fill="#d946ef" stroke-width="1.4" />
+
+          <!-- Signature Bold Purple/Magenta Metallic Bladed Aero Road Fork (Reference Style!) -->
+          <polygon points="182.4,56.5 188.8,56.0 214.2,99.4 209.6,100.8" fill="url(#${idPrefix}-purpleForkGrad)" stroke-width="2.2" />
+          <line x1="186.2" y1="60.5" x2="210.2" y2="95.2" stroke="#ffffff" stroke-width="1.8" opacity="0.92" />
+          <line x1="188.0" y1="62.0" x2="211.6" y2="96.0" stroke="#f5d0fe" stroke-width="0.9" opacity="0.85" />
+        </g>
+
+        <!-- Hard-Edged Cel Shadow Underside + Specular Highlight Streaks on Frame Tubes -->
+        <g fill="none" stroke-linecap="round">
+          <!-- Crisp underside cel shadow line -->
+          <path d="M 125 103 L 185 59" stroke="rgba(9, 13, 26, 0.34)" stroke-width="2.2" />
+          <path d="M 111 51.5 L 181 46.8" stroke="rgba(9, 13, 26, 0.28)" stroke-width="1.6" />
+          <!-- Razor-sharp anime specular highlights -->
+          <g stroke="${specColor}" stroke-width="${finishId === 'matte' ? '1.2' : '2.2'}" opacity="${specOpacity}">
+            <path d="M 111 47.4 L 178 42.6" />
+            <path d="M 124 94.5 L 179 54.5" />
+            <path d="M 73 94.8 L 109 ${(seatStayJoinY + 1).toFixed(1)}" stroke-width="1.3" />
+          </g>
+        </g>
+
+        ${matteWeaveOverlay}
+        ${routingOverlay}
+        <!-- Custom Taiwanese Local-Themed Frame Stickers -->
+        ${stickersOverlaySvg}
+
+        <!-- Slim Racing Road Saddle -->
+        <g stroke="#090d1a" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M 88 28.5 Q 103 26.2, 118 28.8 L 114 31.6 Q 101 30.8, 90 31.2 Z" fill="#0f172a" stroke-width="1.8" />
+          <path d="M 92 28.5 Q 104 27.3, 114 28.7" fill="none" stroke="#22d3ee" stroke-width="1.2" />
+        </g>
+
+        <!-- Authentic Road Bike Drop Handlebars (彎把) + STI Brake/Shift Hoods -->
+        <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <!-- Stem -->
+          <path d="M 183 40 L 201 35.5" stroke="#090d1a" stroke-width="6.8" />
+          <path d="M 183.5 40 L 200.5 35.5" stroke="${isAeroFrame ? frameFill : '#334155'}" stroke-width="3.0" />
+          <!-- Curved Road Drop Handlebar -->
+          <path d="M 200 35.5 L 212 36.8 C 223 37.8, 223.5 55.2, 211 55.6 L 198 55.2" stroke="#090d1a" stroke-width="6.4" />
+          <path d="M 200 35.5 L 212 36.8 C 222.5 37.8, 223 55.0, 211 55.4 L 198 55.0" stroke="#1e293b" stroke-width="3.2" />
+          <!-- Bar tape cel highlight & magenta bar-end plug -->
+          <path d="M 213 38 C 221 39.5, 221.5 52.5, 211 54.4" stroke="#64748b" stroke-width="1.2" stroke-dasharray="2.5 2" />
+          <circle cx="198" cy="55.2" r="2.0" fill="#e879f9" stroke="#090d1a" stroke-width="1.1" />
+          <!-- Upright STI Brake/Shift Hood & Curved Brake Lever Blade -->
+          <path d="M 209 36.5 L 213.5 29.8 Q 217 29.5, 217.5 34.5 L 214.5 38.5 Z" fill="#0f172a" stroke="#090d1a" stroke-width="1.8" />
+          <path d="M 216.2 35.8 Q 221.5 42.5, 218.8 50.5" stroke="#090d1a" stroke-width="3.4" />
+          <path d="M 216.2 35.8 Q 221.2 42.5, 218.6 50.2" stroke="#e2e8f0" stroke-width="1.4" />
+        </g>
+
+        <!-- 50/34T Aero Road Crankset & Pedal -->
+        <g>
+          <circle cx="122" cy="100" r="11.5" fill="#0f172a" stroke="#090d1a" stroke-width="2.2" />
+          <circle cx="122" cy="100" r="8.2" fill="none" stroke="${bike.isAeroLegend ? '#ffd426' : '#38bdf8'}" stroke-width="1.5" stroke-dasharray="4 2" />
+          <line x1="122" y1="100" x2="133" y2="114.5" stroke="#090d1a" stroke-width="5.2" stroke-linecap="round" />
+          <line x1="122" y1="100" x2="133" y2="114.5" stroke="#e2e8f0" stroke-width="2.4" stroke-linecap="round" />
+          <rect x="129" y="113.5" width="9.5" height="3.2" rx="1.4" fill="#d946ef" stroke="#090d1a" stroke-width="1.2" />
+          <circle cx="122" cy="100" r="3.0" fill="#e879f9" stroke="#090d1a" stroke-width="1.1" />
+        </g>
+
+        ${
+          lighting === 'night' && !compact
+            ? '<polygon points="215,37 278,12 278,64" fill="rgba(254, 240, 138, 0.44)" />'
+            : ''
+        }
+      </svg>
+    `;
+  }
+
+  private renderBikePreviewSvg(
+    bike: BikeCatalogItem,
+    wheel: WheelCatalogItem,
+    paintColor: ReturnType<typeof getPaintColorById>,
+    finishId: PaintFinishId,
+    patternId: PaintPatternId,
+    stickers: BikeStickersConfig,
+    lighting: 'noon' | 'sunset' | 'night',
+    triggerSpringLock: boolean,
+    showSparkleBurst: boolean,
+  ): string {
+    const rimDepthMm = wheel.rimDepthMm;
+    const isLegend = Boolean(bike.isAeroLegend);
+    const partView = this.garagePartView;
+
+    const bgGrad =
+      lighting === 'night'
+        ? 'linear-gradient(160deg, #0b1437 0%, #1e295e 56%, #312e81 100%)'
+        : lighting === 'sunset'
+          ? 'linear-gradient(160deg, #1e3a8a 0%, #c2410c 46%, #fb923c 78%, #fef08a 100%)'
+          : 'linear-gradient(160deg, #0284c7 0%, #38bdf8 52%, #e0f2fe 100%)';
+
+    const finishLabel =
+      finishId === 'chameleon' ? '✨ 變色龍虹彩' : finishId === 'matte' ? '🖤 消光碳紋' : '💎 亮光清漆';
+    const patternDef = getPaintPatternById(patternId);
+    const wheelTag = `${rimDepthMm}mm`;
+
+    let pillText = '';
+    let stageContentHtml = '';
+    let inspectTarget: 'bike' | 'wheel' | 'drivetrain' = 'bike';
+
+    if (partView === 'wheel') {
+      inspectTarget = 'wheel';
+      pillText = `⚙️ 輪組特寫・${wheel.rimDepthMm}mm・${wheel.wheelWeightKg.toFixed(2)}kg`;
+      const wheelSrc = wheel.previewImage ?? 'assets/sprites/garage/wheel_carbon_stealth.png';
+      const wheelFilter = wheel.previewFilter ? `filter:${wheel.previewFilter};` : '';
+      stageContentHtml = `
+        <img class="garage-anime-part-img garage-part-wheel" src="${wheelSrc}" alt="${wheel.name}" style="${wheelFilter}" draggable="false" />
+      `;
+    } else if (partView === 'drivetrain') {
+      inspectTarget = 'drivetrain';
+      pillText = `⛓️ 傳動系統・${wheel.cassetteRange}`;
+      const dtFilter =
+        bike.tier >= 4
+          ? 'sepia(0.28) saturate(1.45) contrast(1.08)'
+          : bike.tier === 3
+            ? 'contrast(1.1) brightness(0.96)'
+            : bike.tier === 1
+              ? 'brightness(1.12) contrast(0.95)'
+              : '';
+      stageContentHtml = `
+        <img class="garage-anime-part-img garage-part-drivetrain" src="${DRIVETRAIN_PREVIEW_IMAGE}" alt="曲柄大盤與後變傳動系統" style="${dtFilter ? `filter:${dtFilter};` : ''}" draggable="false" />
+      `;
+    } else if (partView === 'custom_svg') {
+      inspectTarget = 'bike';
+      pillText = `${isLegend ? '🦅 傳說空力・' : ''}${finishLabel}・${patternDef.name}・${wheelTag}`;
+      stageContentHtml = this.buildCelRoadBikeSvg({
+        idPrefix: 'garage',
+        bike,
+        wheel,
+        primaryHex: isLegend ? '#06b6d4' : paintColor.primaryHex,
+        secondaryHex: isLegend ? '#0e4d64' : paintColor.secondaryHex,
+        highlightHex: isLegend ? '#cffafe' : paintColor.highlightHex,
+        rimHex: isLegend ? '#22d3ee' : paintColor.rimHex,
+        finishId,
+        patternId,
+        stickers,
+        lighting,
+        forceTriSpoke: isLegend,
+      });
+    } else {
+      // Default: Crisp cel-shaded anime road bike illustration from reference artwork
+      inspectTarget = 'bike';
+      pillText = `🚲 ${bike.modelCode}・${bike.bikeWeightKg.toFixed(1)}kg・${wheelTag}`;
+      const bikeSrc = bike.previewImage ?? 'assets/sprites/garage/bike_alloy_silver.png';
+      const baseFilter = bike.previewFilter ? `${bike.previewFilter} ` : '';
+      const chamClass = finishId === 'chameleon' ? 'chameleon-tilt' : '';
+      stageContentHtml = `
+        <img class="garage-anime-part-img garage-part-bike ${chamClass}" src="${bikeSrc}" alt="${bike.name}" style="${baseFilter ? `filter:${baseFilter.trim()};` : ''}" draggable="false" />
+      `;
+    }
+
+    return `
+      <div class="garage-part-view-bar interactive" role="tablist" aria-label="零件外觀檢視切換">
+        <button type="button" class="g-part-tab ${partView === 'bike' ? 'active' : ''}" data-gview="bike">🚲 整車外觀</button>
+        <button type="button" class="g-part-tab ${partView === 'wheel' ? 'active' : ''}" data-gview="wheel">⚙️ 輪組特寫</button>
+        <button type="button" class="g-part-tab ${partView === 'drivetrain' ? 'active' : ''}" data-gview="drivetrain">⛓️ 傳動系統</button>
+        <button type="button" class="g-part-tab ${partView === 'custom_svg' ? 'active' : ''}" data-gview="custom_svg">🎨 塗裝貼紙</button>
+      </div>
+      <div class="garage-live-bike-stage" id="garage-bike-stage" style="background:${bgGrad};" data-finish="${finishId}" data-part-view="${partView}">
         ${lighting === 'night' ? '<div class="garage-streetlight-glow" aria-hidden="true"></div>' : ''}
-        <svg class="garage-live-bike-svg ${finishId === 'chameleon' ? 'chameleon-tilt' : ''}" viewBox="0 0 260 150" aria-label="即時車架塗裝預覽">
-          <defs>
-            <linearGradient id="bikeGlossGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="${paintColor.highlightHex}" />
-              <stop offset="38%" stop-color="${paintColor.primaryHex}" />
-              <stop offset="100%" stop-color="${paintColor.secondaryHex}" />
-            </linearGradient>
-            <linearGradient id="bikeChameleonGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#38bdf8" />
-              <stop offset="35%" stop-color="#a855f7" />
-              <stop offset="70%" stop-color="#ec4899" />
-              <stop offset="100%" stop-color="#facc15" />
-            </linearGradient>
-          </defs>
-          <!-- Ground contact shadow -->
-          <ellipse cx="130" cy="134" rx="92" ry="7" fill="rgba(15, 23, 42, 0.35)" />
-          <!-- Rear & Front Wheels -->
-          <g stroke="#0f172a" stroke-width="2">
-            <circle cx="62" cy="96" r="34" fill="none" stroke="#1e293b" stroke-width="${rimThick + 4}" />
-            <circle cx="62" cy="96" r="34" fill="none" stroke="${paintColor.rimHex}" stroke-width="${rimThick * 0.52}" opacity="0.88" />
-            <circle cx="62" cy="96" r="7" fill="#cbd5e1" />
-            <circle cx="196" cy="96" r="34" fill="none" stroke="#1e293b" stroke-width="${rimThick + 4}" />
-            <circle cx="196" cy="96" r="34" fill="none" stroke="${paintColor.rimHex}" stroke-width="${rimThick * 0.52}" opacity="0.88" />
-            <circle cx="196" cy="96" r="7" fill="#cbd5e1" />
-          </g>
-          <!-- Anime Ink Frame Outline -->
-          <g fill="none" stroke="#0f172a" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M 62 96 L 114 96 L 172 48 L 102 48 Z" />
-            <path d="M 114 96 L 97 34" />
-            <path d="M 172 48 L 196 96" />
-          </g>
-          <!-- Painted Frame Tubes (reacts to Glossy / Matte / Chameleon) -->
-          <g fill="none" stroke="${frameFill}" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M 62 96 L 114 96 L 172 48 L 102 48 Z" />
-            <path d="M 114 96 L 97 34" />
-            <path d="M 172 48 L 196 96" />
-          </g>
-          <!-- Surface Specular Highlight Streak -->
-          <g fill="none" stroke="${specColor}" stroke-width="2.2" stroke-linecap="round" opacity="${specOpacity}">
-            <path d="M 106 46 L 166 46" />
-            <path d="M 118 91 L 168 51" />
-            <path d="M 174 52 L 191 86" />
-          </g>
-          <!-- Saddle, Drop Handlebars & Crankset -->
-          <path d="M 85 33 L 109 33" stroke="#0f172a" stroke-width="6" stroke-linecap="round" />
-          <path d="M 166 36 L 188 36 C 198 36, 198 52, 186 52" fill="none" stroke="#0f172a" stroke-width="5.5" stroke-linecap="round" />
-          <circle cx="114" cy="96" r="10" fill="#334155" stroke="#0f172a" stroke-width="2.5" />
-          ${
-            lighting === 'night'
-              ? '<polygon points="196,42 258,20 258,64" fill="rgba(254, 240, 138, 0.48)" />'
-              : ''
-          }
-        </svg>
+        <div class="garage-stage-specular" aria-hidden="true"></div>
+        <div class="garage-finish-pill">${pillText}</div>
+        ${triggerSpringLock ? '<div class="garage-lock-ring" aria-hidden="true"></div>' : ''}
+        ${showSparkleBurst ? '<div class="garage-sparkle-burst" aria-hidden="true"><i>✦</i><i>✧</i><i>✦</i><i>✨</i></div>' : ''}
+        <div class="garage-tilt-rig ${triggerSpringLock ? 'spring-lock-bounce' : ''}" id="garage-tilt-rig">
+          ${stageContentHtml}
+        </div>
+        <div class="garage-tilt-hint">👆 拖曳旋轉檢視</div>
+        <button type="button" class="garage-zoom-btn interactive" id="btn-garage-inspect" data-inspect-part="${inspectTarget}" title="放大檢視零件細節外觀">🔍 放大檢視零件</button>
         <div class="garage-light-switch interactive">
           <button type="button" class="g-light-btn ${lighting === 'noon' ? 'active' : ''}" data-glight="noon">☀️ 正午</button>
           <button type="button" class="g-light-btn ${lighting === 'sunset' ? 'active' : ''}" data-glight="sunset">🌇 夕陽</button>
@@ -1177,7 +1909,117 @@ export class GameUI {
     `;
   }
 
-  // Overhauled 3-Tab Garage Shop: Taiwan 3 Major Bike Brands, 3 Iconic Wheelset Brands, and Frame Paint/Finish Customization
+  private renderGaragePartLightbox(
+    bike: BikeCatalogItem,
+    wheel: WheelCatalogItem,
+  ): string {
+    const mode = this.garageInspectLightbox;
+    if (mode === 'none') return '';
+
+    const rotorLabel =
+      wheel.rotorStyle === 'pro_dark'
+        ? '黑化中鎖競賽碟盤'
+        : wheel.rotorStyle === 'cooling'
+          ? '散熱鰭片碟盤'
+          : '標準鋼製碟盤';
+
+    let title = '';
+    let subtitle = '';
+    let imgSrc = '';
+    let imgFilter = '';
+    let calloutBadge = '';
+    let specsHtml = '';
+    let extraActionHtml = '';
+
+    if (mode === 'wheel') {
+      title = wheel.name;
+      subtitle = `${wheel.brandName}・${wheel.tierLabel}`;
+      imgSrc = wheel.previewImage ?? 'assets/sprites/garage/wheel_carbon_stealth.png';
+      imgFilter = wheel.previewFilter ?? '';
+      calloutBadge = `⚙️ 框高 ${wheel.rimDepthMm}mm・前碟盤＋後飛輪雙輪特寫`;
+      specsHtml = `
+        <div class="g-lb-spec"><span>輪組重量</span><b>${wheel.wheelWeightKg.toFixed(2)} kg</b></div>
+        <div class="g-lb-spec"><span>輪框深度</span><b>${wheel.rimDepthMm} mm</b></div>
+        <div class="g-lb-spec"><span>搭配飛輪</span><b>${wheel.cassetteRange}</b></div>
+        <div class="g-lb-spec"><span>碟盤規格</span><b>${rotorLabel}</b></div>
+        <div class="g-lb-spec"><span>花鼓棘輪</span><b>Lv.${wheel.ratchetTier}（${wheel.ratchetPitchHz}Hz）</b></div>
+        <div class="g-lb-spec"><span>側風穩定</span><b>${wheel.crosswindStability}%</b></div>
+      `;
+      extraActionHtml = `<button type="button" id="btn-lb-ratchet" class="btn btn-small interactive">🔊 試聽花鼓棘輪聲</button>`;
+    } else if (mode === 'drivetrain') {
+      title = bike.drivetrainLabel ?? '50/34T 公路車精密傳動系統';
+      subtitle = `${bike.name} × ${wheel.cassetteRange}`;
+      imgSrc = DRIVETRAIN_PREVIEW_IMAGE;
+      imgFilter =
+        bike.tier >= 4
+          ? 'sepia(0.28) saturate(1.45) contrast(1.08)'
+          : bike.tier === 3
+            ? 'contrast(1.1) brightness(0.96)'
+            : bike.tier === 1
+              ? 'brightness(1.12) contrast(0.95)'
+              : '';
+      calloutBadge = `⛓️ 曲柄大盤・低阻鏈條・後飛輪・後變速器全圖解`;
+      specsHtml = `
+        <div class="g-lb-spec"><span>前大盤曲柄</span><b>${bike.tier >= 3 && bike.specialty === 'aero' ? '52/36T 空力一體曲柄' : '50/34T 壓縮盤曲柄'}</b></div>
+        <div class="g-lb-spec"><span>後飛輪齒比</span><b>${wheel.cassetteRange}</b></div>
+        <div class="g-lb-spec"><span>變速等級</span><b>Tier ${bike.tier} 競賽調校</b></div>
+        <div class="g-lb-spec"><span>爬坡加成</span><b>+${Math.round(bike.climbBonus * 100)}%</b></div>
+        <div class="g-lb-spec"><span>抽車爆發</span><b>+${Math.round((bike.burstBonus + wheel.sprintBurstBonus) * 100)}%</b></div>
+        <div class="g-lb-spec"><span>體力效率</span><b>+${Math.round(bike.staminaEfficiency * 100)}%</b></div>
+      `;
+    } else {
+      title = bike.name;
+      subtitle = `${bike.brandName}・${bike.tierLabel}`;
+      imgSrc = bike.previewImage ?? 'assets/sprites/garage/bike_alloy_silver.png';
+      imgFilter = bike.previewFilter ?? '';
+      calloutBadge = `🚲 ${bike.routingLabel}・${bike.modelCode}`;
+      specsHtml = `
+        <div class="g-lb-spec"><span>車架型號</span><b>${bike.modelCode}</b></div>
+        <div class="g-lb-spec"><span>整車重量</span><b>${bike.bikeWeightKg.toFixed(1)} kg</b></div>
+        <div class="g-lb-spec"><span>空力減阻</span><b>-${Math.round(bike.aeroDragReduction * 100)}% CdA</b></div>
+        <div class="g-lb-spec"><span>爬坡效率</span><b>+${Math.round(bike.climbBonus * 100)}%</b></div>
+        <div class="g-lb-spec"><span>傳動配置</span><b>${bike.drivetrainLabel ?? '50/34T 公路變速'}</b></div>
+        <div class="g-lb-spec"><span>推薦賽道</span><b>${bike.recommendedRouteLabel}</b></div>
+      `;
+    }
+
+    return `
+      <div class="garage-lightbox-backdrop interactive" id="garage-lightbox-backdrop" role="dialog" aria-modal="true" aria-label="零件外觀細節檢視">
+        <div class="garage-lightbox-card">
+          <div class="garage-lightbox-head">
+            <div class="garage-lightbox-titles">
+              <h3>${title}</h3>
+              <span>${subtitle}</span>
+            </div>
+            <button type="button" id="btn-close-lightbox" class="mk-back-btn interactive">✕ 關閉檢視</button>
+          </div>
+
+          <div class="garage-lightbox-tabs">
+            <button type="button" class="g-lb-tab interactive ${mode === 'bike' ? 'active' : ''}" data-lb-part="bike">🚲 整車車架外觀</button>
+            <button type="button" class="g-lb-tab interactive ${mode === 'wheel' ? 'active' : ''}" data-lb-part="wheel">⚙️ 輪組特寫外觀</button>
+            <button type="button" class="g-lb-tab interactive ${mode === 'drivetrain' ? 'active' : ''}" data-lb-part="drivetrain">⛓️ 傳動變速外觀</button>
+          </div>
+
+          <div class="garage-lightbox-stage">
+            <div class="garage-lightbox-callout">${calloutBadge}</div>
+            <img class="garage-lightbox-img" src="${imgSrc}" alt="${title}" style="${imgFilter ? `filter:${imgFilter};` : ''}" draggable="false" />
+          </div>
+
+          <div class="garage-lightbox-specs">${specsHtml}</div>
+
+          <div class="garage-lightbox-footer">
+            <span class="garage-lightbox-note">${mode === 'wheel' ? wheel.brandNote : bike.brandNote}</span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              ${extraActionHtml}
+              <button type="button" id="btn-close-lightbox-ok" class="btn btn-blue btn-small interactive">完成檢視</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Interactive 3-Brand × 3-Tier Garage Bike Builder with Live Physics Deltas, Drag-to-Tilt & Cursor Speculars
   private renderGarageModal(save: SaveData): void {
     const tab = this.activeGarageTab;
     const char = getCharacterById(save.selectedCharId);
@@ -1192,34 +2034,43 @@ export class GameUI {
     const previewBikeObj = tab === 'frame' ? focusBike : equippedBike;
     const previewWheelObj = tab === 'wheel' ? focusWheel : equippedWheel;
 
-    const previewBikeKg = Math.max(6.3, previewBikeObj.bikeWeightKg - previewWheelObj.weightReductionKg);
-    const previewTotalKg = char.physics.weightKg + previewBikeKg;
-    const previewCda = Math.max(
-      0.18,
-      char.physics.cda * (1 - previewBikeObj.aeroDragReduction) * (1 - previewWheelObj.aeroDragReduction),
-    );
-    const previewSprintMult =
-      char.physics.sprintMultiplier * (1 + previewWheelObj.sprintBurstBonus + previewBikeObj.burstBonus);
+    const equippedMetrics = this.computeBuildTelemetry(char, equippedBike, equippedWheel, save);
+    const previewMetrics = this.computeBuildTelemetry(char, previewBikeObj, previewWheelObj, save);
+
+    const isFreshSpringLock =
+      this.garageEquipBounceKind !== 'none' && Date.now() - this.garageEquipBounceStamp < 700;
 
     let leftContentHtml = '';
     let rightHeaderTitle = '';
     let rightHeaderSub = '';
     let rightChipText = '';
+    let rightSpecCardHtml = '';
     let rightActionHtml = '';
     let isFeaturedLegend = false;
 
     if (tab === 'frame') {
       const brandTabs: Array<{ id: 'all' | BikeBrandId; label: string }> = [
-        { id: 'all', label: '全部車款' },
-        { id: 'jiefeng', label: '捷風單車' },
-        { id: 'meili', label: '美利單車' },
-        { id: 'gongxue', label: '功學單車' },
+        { id: 'all', label: '全部品牌' },
+        { id: 'jiefeng', label: getBrandDisplayName('jiefeng') },
+        { id: 'meili', label: getBrandDisplayName('meili') },
+        { id: 'gongxue', label: getBrandDisplayName('gongxue') },
         { id: 'legend', label: '✨ 傳說車架' },
       ];
-      const filteredBikes =
-        this.activeBikeBrandFilter === 'all'
-          ? BIKE_CATALOG
-          : BIKE_CATALOG.filter((b) => b.brandId === this.activeBikeBrandFilter);
+      const tierTabs: Array<{ id: 'all' | 1 | 2 | 3; label: string }> = [
+        { id: 'all', label: '全部等級' },
+        { id: 1, label: 'T1 入門鋁車' },
+        { id: 2, label: 'T2 二級碳纖' },
+        { id: 3, label: 'T3 一級競賽' },
+      ];
+
+      const filteredBikes = BIKE_CATALOG.filter((b) => {
+        const brandOk = this.activeBikeBrandFilter === 'all' || b.brandId === this.activeBikeBrandFilter;
+        const tierOk =
+          this.activeBikeTierFilter === 'all' ||
+          b.tier === this.activeBikeTierFilter ||
+          (this.activeBikeBrandFilter === 'legend' && b.tier === 4);
+        return brandOk && tierOk;
+      });
 
       const bikeCards = filteredBikes
         .map((b) => {
@@ -1240,11 +2091,17 @@ export class GameUI {
                 : b.specialty === 'legend'
                   ? '🦅 傳說空力'
                   : `Tier ${b.tier}`;
+          const thumbSrc = b.previewImage ?? 'assets/sprites/garage/bike_alloy_silver.png';
+          const thumbFilter = b.previewFilter ? `filter:${b.previewFilter};` : '';
           return `
             <button type="button" class="split-card garage-tier-card interactive ${sel} ${isLegend ? 'garage-legend-card' : ''}" data-bike-id="${b.id}" style="--card-accent:${b.accentColor};">
               ${sel ? '<span class="corner-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}
-              <div class="split-card-sub" style="color:${isLegend ? '#38bdf8' : b.accentColor};font-weight:900;">${b.brandName}・${specTag}</div>
-              <div class="split-card-name" style="font-size:13.5px;text-align:center;">${b.name}</div>
+              <span class="garage-card-zoom-chip" data-card-inspect="bike" data-target-id="${b.id}" title="放大檢視此車架外觀">🔍</span>
+              <div class="garage-card-thumb">
+                <img src="${thumbSrc}" alt="${b.name}" style="${thumbFilter}" loading="lazy" />
+              </div>
+              <div class="split-card-sub" style="color:${isLegend ? '#0284c7' : b.accentColor};font-weight:900;">${BRAND_DISPLAY_NAMES[b.brandId].shortTag}・${specTag}</div>
+              <div class="split-card-name" style="font-size:12.5px;text-align:center;">${b.name}</div>
               <div class="split-card-sub">${b.bikeWeightKg.toFixed(1)}kg｜風阻 -${Math.round(b.aeroDragReduction * 100)}%</div>
               ${badge}
             </button>
@@ -1261,13 +2118,33 @@ export class GameUI {
             )
             .join('')}
         </div>
+        <div class="garage-tier-row">
+          ${tierTabs
+            .map(
+              (tt) =>
+                `<button type="button" class="tier-chip-btn interactive ${this.activeBikeTierFilter === tt.id ? 'active' : ''}" data-bike-tier="${tt.id}">${tt.label}</button>`,
+            )
+            .join('')}
+        </div>
         <div class="split-card-grid garage-scroll-grid">${bikeCards}</div>
       `;
 
       isFeaturedLegend = Boolean(focusBike.isAeroLegend);
       rightHeaderTitle = focusBike.name;
       rightHeaderSub = focusBike.tierLabel;
-      rightChipText = `${focusBike.brandName}・${focusBike.brandNote}`;
+      rightChipText = `${focusBike.brandName}・${focusBike.routingLabel}`;
+      rightSpecCardHtml = `
+        <div class="garage-spec-card">
+          <div class="garage-spec-card-row">
+            <span>🔧 <b>${focusBike.modelCode}</b>｜${focusBike.bikeWeightKg.toFixed(1)} kg</span>
+            <span>💨 空力 -${Math.round(focusBike.aeroDragReduction * 100)}%・⛰️ 爬坡 +${Math.round(focusBike.climbBonus * 100)}%</span>
+          </div>
+          <div class="garage-spec-card-row">
+            <span style="color:#cbd5e1;">${focusBike.brandNote}</span>
+            <span class="garage-route-rec">🗺️ 推薦：${focusBike.recommendedRouteLabel}</span>
+          </div>
+        </div>
+      `;
 
       const owned = save.ownedBikeIds.includes(focusBike.id);
       const equipped = save.selectedBikeId === focusBike.id;
@@ -1282,14 +2159,22 @@ export class GameUI {
     } else if (tab === 'wheel') {
       const wheelTabs: Array<{ id: 'all' | WheelBrandId; label: string }> = [
         { id: 'all', label: '全部輪組' },
-        { id: 'shiman', label: '島野精工' },
-        { id: 'dtsw', label: '瑞士飛旋' },
-        { id: 'campa', label: '義式風神' },
+        { id: 'shiman', label: getBrandDisplayName('shiman') },
+        { id: 'dtsw', label: getBrandDisplayName('dtsw') },
+        { id: 'campa', label: getBrandDisplayName('campa') },
       ];
-      const filteredWheels =
-        this.activeWheelBrandFilter === 'all'
-          ? WHEEL_CATALOG
-          : WHEEL_CATALOG.filter((w) => w.brandId === this.activeWheelBrandFilter);
+      const wheelTierTabs: Array<{ id: 'all' | 1 | 2 | 3; label: string }> = [
+        { id: 'all', label: '全部等級' },
+        { id: 1, label: 'T1 淺框鋁輪' },
+        { id: 2, label: 'T2 二級碳輪' },
+        { id: 3, label: 'T3 頂級碳輪' },
+      ];
+
+      const filteredWheels = WHEEL_CATALOG.filter((w) => {
+        const brandOk = this.activeWheelBrandFilter === 'all' || w.brandId === this.activeWheelBrandFilter;
+        const tierOk = this.activeWheelTierFilter === 'all' || w.tier === this.activeWheelTierFilter;
+        return brandOk && tierOk;
+      });
 
       const wheelCards = filteredWheels
         .map((w) => {
@@ -1303,15 +2188,21 @@ export class GameUI {
               : `<span class="garage-badge next">🪙 ${w.cost}</span>`;
           const specSub =
             w.specialty === 'climb'
-              ? `⛰️ 抽車爆發 +${Math.round(w.sprintBurstBonus * 100)}%`
+              ? `⛰️ ${w.rimDepthMm}mm・爆發 +${Math.round(w.sprintBurstBonus * 100)}%`
               : w.specialty === 'aero'
-                ? `💨 風阻 -${Math.round(w.aeroDragReduction * 100)}%`
-                : `-${w.weightReductionKg.toFixed(1)}kg / -${Math.round(w.aeroDragReduction * 100)}%`;
+                ? `💨 ${w.rimDepthMm}mm・風阻 -${Math.round(w.aeroDragReduction * 100)}%`
+                : `${w.rimDepthMm}mm・-${w.weightReductionKg.toFixed(1)}kg`;
+          const thumbSrc = w.previewImage ?? 'assets/sprites/garage/wheel_carbon_stealth.png';
+          const thumbFilter = w.previewFilter ? `filter:${w.previewFilter};` : '';
           return `
             <button type="button" class="split-card garage-tier-card interactive ${sel}" data-wheel-id="${w.id}" style="--card-accent:${w.accentColor};">
               ${sel ? '<span class="corner-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}
-              <div class="split-card-sub" style="color:${w.accentColor};font-weight:900;">${w.brandName}・Tier ${w.tier}</div>
-              <div class="split-card-name" style="font-size:13.5px;text-align:center;">${w.name}</div>
+              <span class="garage-card-zoom-chip" data-card-inspect="wheel" data-target-id="${w.id}" title="放大檢視此輪組外觀">🔍</span>
+              <div class="garage-card-thumb garage-card-thumb-wheel">
+                <img src="${thumbSrc}" alt="${w.name}" style="${thumbFilter}" loading="lazy" />
+              </div>
+              <div class="split-card-sub" style="color:${w.accentColor};font-weight:900;">${BRAND_DISPLAY_NAMES[w.brandId].shortTag}・Tier ${w.tier}</div>
+              <div class="split-card-name" style="font-size:12.5px;text-align:center;">${w.name}</div>
               <div class="split-card-sub">${w.wheelWeightKg.toFixed(2)}kg｜${specSub}</div>
               ${badge}
             </button>
@@ -1328,168 +2219,362 @@ export class GameUI {
             )
             .join('')}
         </div>
+        <div class="garage-tier-row">
+          ${wheelTierTabs
+            .map(
+              (tt) =>
+                `<button type="button" class="tier-chip-btn interactive ${this.activeWheelTierFilter === tt.id ? 'active' : ''}" data-wheel-tier="${tt.id}">${tt.label}</button>`,
+            )
+            .join('')}
+        </div>
         <div class="split-card-grid garage-scroll-grid">${wheelCards}</div>
       `;
 
       rightHeaderTitle = focusWheel.name;
       rightHeaderSub = focusWheel.tierLabel;
-      rightChipText = `🔊 花鼓棘輪 Lv.${focusWheel.ratchetTier}・${focusWheel.brandNote}`;
+      rightChipText = `🔊 花鼓棘輪 Lv.${focusWheel.ratchetTier}・框高 ${focusWheel.rimDepthMm}mm`;
+      const rotorLabel =
+        focusWheel.rotorStyle === 'pro_dark'
+          ? '黑化中鎖競賽碟盤'
+          : focusWheel.rotorStyle === 'cooling'
+            ? '散熱鰭片碟盤'
+            : '標準鋼製碟盤';
+      rightSpecCardHtml = `
+        <div class="garage-spec-card">
+          <div class="garage-spec-card-row">
+            <span>⚙️ ${focusWheel.cassetteRange}</span>
+            <span>🛑 ${rotorLabel}</span>
+          </div>
+          <div class="garage-spec-card-row">
+            <span style="color:#cbd5e1;">${focusWheel.brandNote}</span>
+            <span class="garage-route-rec">🗺️ 推薦：${focusWheel.recommendedRouteLabel}</span>
+          </div>
+        </div>
+      `;
 
       const owned = save.ownedWheelIds.includes(focusWheel.id);
       const equipped = save.selectedWheelId === focusWheel.id;
       const canAfford = save.coins >= focusWheel.cost;
-      const previewBtn = `<button id="btn-test-ratchet" type="button" class="btn btn-small interactive" style="width:100%;">🔊 試聽花鼓棘輪聲浪（Tier ${focusWheel.ratchetTier}）</button>`;
-      if (equipped) {
-        rightActionHtml = `${previewBtn}<button id="btn-go-ride" class="btn btn-green interactive" style="width:100%;">🚴 裝備中・出發試車！</button>`;
-      } else if (owned) {
-        rightActionHtml = `${previewBtn}<button id="btn-equip-wheel" class="btn btn-blue interactive" style="width:100%;">✅ 切換裝備此輪組</button>`;
-      } else {
-        rightActionHtml = `${previewBtn}<button id="btn-buy-wheel" class="btn btn-primary interactive" style="width:100%;" ${canAfford ? '' : 'disabled'}>🛒 購買並裝備（🪙 ${focusWheel.cost} 金幣）</button>`;
-      }
+      const previewBtn = `<button id="btn-test-ratchet" type="button" class="btn btn-small interactive" style="flex:0 0 auto;white-space:nowrap;">🔊 試聽棘輪 Lv.${focusWheel.ratchetTier}</button>`;
+      const mainWheelBtn = equipped
+        ? `<button id="btn-go-ride" class="btn btn-green interactive" style="flex:1;font-size:15px;">🚴 裝備中・出發！</button>`
+        : owned
+          ? `<button id="btn-equip-wheel" class="btn btn-blue interactive" style="flex:1;font-size:15px;">✅ 切換裝備</button>`
+          : `<button id="btn-buy-wheel" class="btn btn-primary interactive" style="flex:1;font-size:15px;padding:10px 12px;" ${canAfford ? '' : 'disabled'}>🛒 購買裝備（🪙 ${focusWheel.cost}）</button>`;
+      rightActionHtml = `<div style="display:flex;gap:8px;width:100%;align-items:stretch;">${previewBtn}${mainWheelBtn}</div>`;
     } else {
-      // Tab 3: Frame Paint & Finish Customization
-      const finishCards = PAINT_FINISHES.map((f) => {
-        const owned = save.ownedFinishes.includes(f.id);
-        const equipped = save.paintFinishId === f.id;
-        const canAfford = save.coins >= f.cost;
-        const status = equipped
-          ? '<span class="garage-badge equipped">使用中</span>'
-          : owned
-            ? '<span class="garage-badge owned">已解鎖</span>'
-            : `<span class="garage-badge next">🔒 🪙 ${f.cost}</span>`;
-        return `
-          <button type="button" class="split-card interactive ${equipped ? 'selected' : ''}" data-finish-id="${f.id}" ${!owned && !canAfford ? 'style="opacity:0.72;"' : ''}>
-            ${equipped ? '<span class="corner-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}
-            <div class="split-card-name">${f.name}</div>
-            <div class="split-card-sub" style="color:#0284c7;">${f.enLabel}</div>
-            <div class="split-card-sub" style="text-align:center;">${f.description}</div>
-            ${status}
-          </button>
-        `;
-      }).join('');
+      // Tab 3: Frame Paint Patterns, Surface Finishes & Taiwanese Local Stickers
+      const paintPattern = getPaintPatternById(save.paintPatternId);
+      const equippedStickerCount = STICKER_SLOTS.filter(
+        (s) => save.bikeStickers[s.id]?.stickerId && save.bikeStickers[s.id].stickerId !== 'none',
+      ).length;
 
-      const colorSwatches = PAINT_COLORS.map((c) => {
-        const active = save.paintColorId === c.id;
-        return `
-          <button type="button" class="paint-swatch-card interactive ${active ? 'selected' : ''}" data-color-id="${c.id}">
-            <span class="paint-swatch-dot" style="background:linear-gradient(135deg, ${c.highlightHex} 0%, ${c.primaryHex} 55%, ${c.secondaryHex} 100%);"></span>
-            <span class="paint-swatch-name">${c.name}</span>
-            <span class="paint-swatch-tag">${c.tag}</span>
-          </button>
-        `;
-      }).join('');
-
-      leftContentHtml = `
-        <div class="paint-section-label">✨ 表面處理方式（Surface Finishes）</div>
-        <div class="split-card-grid">${finishCards}</div>
-        <div class="paint-section-label" style="margin-top:6px;">🎨 高辨識度推薦車色（5 款）</div>
-        <div class="paint-swatch-grid">${colorSwatches}</div>
+      const subTabRowHtml = `
+        <div class="paint-subtab-row">
+          <button type="button" class="paint-subtab-btn interactive ${this.activePaintSubTab === 'paint_style' ? 'active' : ''}" data-psub="paint_style">🎨 漆面與花紋塗裝</button>
+          <button type="button" class="paint-subtab-btn interactive ${this.activePaintSubTab === 'stickers' ? 'active' : ''}" data-psub="stickers">🏷️ 台灣特色貼紙（${equippedStickerCount}/3）</button>
+        </div>
       `;
 
-      rightHeaderTitle = `${paintColor.name}・${paintFinish.name}`;
-      rightHeaderSub = paintFinish.enLabel;
-      rightChipText = `🎨 即時套用於車庫與賽道・支援日夜光影與壓車變色`;
-      rightActionHtml = `<button id="btn-go-ride" class="btn btn-green interactive" style="width:100%;">🚴 塗裝完成・出發騎乘！</button>`;
+      if (this.activePaintSubTab === 'paint_style') {
+        const finishCards = PAINT_FINISHES.map((f) => {
+          const owned = save.ownedFinishes.includes(f.id);
+          const equipped = save.paintFinishId === f.id;
+          const canAfford = save.coins >= f.cost;
+          const status = equipped
+            ? '<span class="garage-badge equipped">使用中</span>'
+            : owned
+              ? '<span class="garage-badge owned">已解鎖</span>'
+              : `<span class="garage-badge next">🔒 🪙 ${f.cost}</span>`;
+          return `
+            <button type="button" class="split-card garage-tier-card interactive ${equipped ? 'selected' : ''}" data-finish-id="${f.id}" ${!owned && !canAfford ? 'style="opacity:0.72;"' : ''}>
+              ${equipped ? '<span class="corner-brackets" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}
+              <div class="split-card-name" style="font-size:14px;">${f.name}</div>
+              <div class="split-card-sub" style="color:#0284c7;">${f.enLabel}</div>
+              ${status}
+            </button>
+          `;
+        }).join('');
+
+        const colorSwatches = PAINT_COLORS.map((c) => {
+          const active = save.paintColorId === c.id;
+          return `
+            <button type="button" class="paint-swatch-card interactive ${active ? 'selected' : ''}" data-color-id="${c.id}">
+              <span class="paint-swatch-dot" style="background:linear-gradient(135deg, ${c.highlightHex} 0%, ${c.primaryHex} 55%, ${c.secondaryHex} 100%);"></span>
+              <span class="paint-swatch-name">${c.name}</span>
+              <span class="paint-swatch-tag">${c.tag}</span>
+            </button>
+          `;
+        }).join('');
+
+        const patternCards = PAINT_PATTERNS.map((pat) => {
+          const owned = save.ownedPatterns.includes(pat.id);
+          const equipped = save.paintPatternId === pat.id;
+          const canAfford = save.coins >= pat.cost;
+          const status = equipped
+            ? '<span class="garage-badge equipped">套用中</span>'
+            : owned
+              ? '<span class="garage-badge owned">已解鎖</span>'
+              : `<span class="garage-badge next">🪙 ${pat.cost}</span>`;
+          const swatchSvg = renderPatternSwatchSvg(pat.id, paintColor, save.paintFinishId);
+          return `
+            <button type="button" class="paint-pattern-card interactive ${equipped ? 'selected' : ''}" data-pattern-id="${pat.id}" ${!owned && !canAfford ? 'style="opacity:0.72;"' : ''}>
+              ${swatchSvg}
+              <span class="paint-swatch-name">${pat.name}</span>
+              ${status}
+            </button>
+          `;
+        }).join('');
+
+        leftContentHtml = `
+          ${subTabRowHtml}
+          <div class="paint-section-label">✨ 表面處理方式（Glossy / Matte / Chameleon）</div>
+          <div class="split-card-grid">${finishCards}</div>
+          <div class="paint-section-label" style="margin-top:2px;">🎨 高辨識度基底車色（5 款）</div>
+          <div class="paint-swatch-grid">${colorSwatches}</div>
+          <div class="paint-section-label" style="margin-top:2px;">🖌️ 車架塗裝花紋（5 款）</div>
+          <div class="paint-pattern-grid">${patternCards}</div>
+        `;
+      } else {
+        // Taiwanese Local-Themed Stickers Studio
+        const activeSlot = this.activeStickerSlot;
+        const slotCfg = save.bikeStickers[activeSlot] ?? { stickerId: 'none', scale: 'md', flipX: false };
+
+        const slotPillsHtml = STICKER_SLOTS.map((sl) => {
+          const cfg = save.bikeStickers[sl.id] ?? { stickerId: 'none', scale: 'md', flipX: false };
+          const stDef = cfg.stickerId === 'none' ? null : getStickerById(cfg.stickerId);
+          const active = sl.id === activeSlot;
+          return `
+            <button type="button" class="sticker-slot-btn interactive ${active ? 'active' : ''}" data-sticker-slot="${sl.id}">
+              ${renderStickerBadgeSvg(cfg.stickerId, 30)}
+              <div class="sticker-slot-meta">
+                <span class="sticker-slot-title">${sl.shortName}</span>
+                <span class="sticker-slot-val">${stDef ? stDef.name : '無貼紙'}</span>
+              </div>
+            </button>
+          `;
+        }).join('');
+
+        const hasActiveSticker = slotCfg.stickerId !== 'none';
+        const ctrlBarHtml = `
+          <div class="sticker-ctrl-bar">
+            <div class="sticker-ctrl-group">
+              <span>尺寸：</span>
+              <button type="button" class="sticker-mini-btn interactive ${slotCfg.scale === 'sm' ? 'active' : ''}" data-st-scale="sm" ${hasActiveSticker ? '' : 'disabled'}>小</button>
+              <button type="button" class="sticker-mini-btn interactive ${slotCfg.scale === 'md' ? 'active' : ''}" data-st-scale="md" ${hasActiveSticker ? '' : 'disabled'}>中</button>
+              <button type="button" class="sticker-mini-btn interactive ${slotCfg.scale === 'lg' ? 'active' : ''}" data-st-scale="lg" ${hasActiveSticker ? '' : 'disabled'}>大</button>
+            </div>
+            <div class="sticker-ctrl-group">
+              <button type="button" class="sticker-mini-btn interactive ${slotCfg.flipX ? 'active' : ''}" data-st-flip="1" ${hasActiveSticker ? '' : 'disabled'}>↔ 左右翻轉</button>
+              <button type="button" class="sticker-mini-btn interactive" data-sticker-id="none" ${hasActiveSticker ? '' : 'disabled'}>✕ 移除</button>
+            </div>
+          </div>
+        `;
+
+        const noneCardHtml = `
+          <button type="button" class="sticker-item-card interactive ${slotCfg.stickerId === 'none' ? 'selected' : ''}" data-sticker-id="none">
+            ${renderStickerBadgeSvg('none', 34)}
+            <span class="paint-swatch-name">無貼紙</span>
+            <span class="paint-swatch-tag">清爽原漆</span>
+            ${slotCfg.stickerId === 'none' ? '<span class="garage-badge equipped">使用中</span>' : '<span class="garage-badge owned">清除</span>'}
+          </button>
+        `;
+
+        const stickerCardsHtml = STICKER_CATALOG.map((st) => {
+          const owned = save.ownedStickers.includes(st.id);
+          const equipped = slotCfg.stickerId === st.id;
+          const canAfford = save.coins >= st.cost;
+          const status = equipped
+            ? '<span class="garage-badge equipped">已貼上</span>'
+            : owned
+              ? '<span class="garage-badge owned">已擁有</span>'
+              : `<span class="garage-badge next">🪙 ${st.cost}</span>`;
+          return `
+            <button type="button" class="sticker-item-card interactive ${equipped ? 'selected' : ''} ${!owned && !canAfford ? 'locked' : ''}" data-sticker-id="${st.id}">
+              ${renderStickerBadgeSvg(st.id, 34)}
+              <span class="paint-swatch-name">${st.name}</span>
+              <span class="paint-swatch-tag">${st.tag}</span>
+              ${status}
+            </button>
+          `;
+        }).join('');
+
+        leftContentHtml = `
+          ${subTabRowHtml}
+          <div class="paint-section-label">📍 選擇車架貼紙部位（3 個部位可自由混搭）</div>
+          <div class="sticker-slot-row">${slotPillsHtml}</div>
+          ${ctrlBarHtml}
+          <div class="paint-section-label">🏷️ 台灣在地特色貼紙收藏（免費入門 + 金幣解鎖）</div>
+          <div class="sticker-catalog-grid">${noneCardHtml}${stickerCardsHtml}</div>
+        `;
+      }
+
+      const activeStickerNames = STICKER_SLOTS.map((sl) => {
+        const sid = save.bikeStickers[sl.id]?.stickerId;
+        const stDef = sid && sid !== 'none' ? getStickerById(sid) : null;
+        return stDef ? `${sl.shortName}:${stDef.name}` : null;
+      }).filter(Boolean);
+
+      rightHeaderTitle = `${paintColor.name}・${paintPattern.name}`;
+      rightHeaderSub = `${paintFinish.name} (${paintFinish.enLabel})`;
+      rightChipText = `🎨 塗裝與台灣貼紙即時同步至賽道與角色預覽`;
+      rightSpecCardHtml = `
+        <div class="garage-spec-card">
+          <div class="garage-spec-card-row">
+            <span>🖌️ 花紋：<b>${paintPattern.name}</b>（${paintFinish.name}）</span>
+            <span>🎨 車色：<b>${paintColor.name}</b></span>
+          </div>
+          <div class="garage-spec-card-row">
+            <span style="color:#cbd5e1;">🏷️ 貼紙：${activeStickerNames.length > 0 ? activeStickerNames.join(' / ') : '尚未貼上（純淨原漆）'}</span>
+          </div>
+        </div>
+      `;
+      rightActionHtml = `<button id="btn-go-ride" class="btn btn-green interactive" style="width:100%;">🚴 塗裝貼紙完成・出發騎乘！</button>`;
     }
 
-    const effectiveGaragePaint =
-      save.paintColorId === 'aurora_white'
-        ? {
-            ...paintColor,
-            primaryHex: char.visualProfile.framePrimary,
-            highlightHex: char.visualProfile.frameAccent,
-            rimHex: char.visualProfile.frameAccent,
-          }
-        : paintColor;
+    const showSparkleBurst =
+      isFreshSpringLock && (this.garageEquipBounceKind === 'paint' || this.garageEquipBounceKind === 'sticker');
 
-    const previewFrameHtml =
-      isFeaturedLegend && tab === 'frame' && focusBike.previewImage
-        ? `
-          <div class="split-featured-img bike-preview-frame bike-preview-legend">
-            <div class="aero-wind-lines" aria-hidden="true"><i></i><i></i><i></i></div>
-            <img class="bike-preview-legend-img" src="${focusBike.previewImage}" alt="${focusBike.name}" />
-            <span class="legend-corner-tag">AERO CARBON・UCI 6.8kg</span>
-          </div>
-        `
-        : this.renderBikePreviewSvg(effectiveGaragePaint, save.paintFinishId, previewWheelObj.specialty, this.previewLighting);
+    const previewFrameHtml = this.renderBikePreviewSvg(
+      previewBikeObj,
+      previewWheelObj,
+      paintColor,
+      save.paintFinishId,
+      save.paintPatternId,
+      save.bikeStickers,
+      this.previewLighting,
+      isFreshSpringLock,
+      showSparkleBurst,
+    );
 
     const garageRiderBadgeHtml = `
       <div class="garage-rider-sync-pill">
         <img src="${char.portraitPath}" alt="${char.name}" style="border-color:${char.accentColor};" />
         <span>${char.name} 專屬配車</span>
-        <span class="char-color-dot" style="background:${char.visualProfile.framePrimary};" title="角色專屬車架色"></span>
+        <span class="char-color-dot" style="background:${paintColor.primaryHex};" title="目前車架塗裝色"></span>
       </div>
     `;
 
+    // Live +/- stat deltas comparing previewed build vs currently equipped build
+    const deltaWeight = previewMetrics.bikeWeightKg - equippedMetrics.bikeWeightKg;
+    const deltaFlatSpeed = previewMetrics.flatSpeedKmh - equippedMetrics.flatSpeedKmh;
+    const deltaClimbRatio = previewMetrics.climbWPerKg - equippedMetrics.climbWPerKg;
+    const deltaCrosswind = previewMetrics.crosswindStability - equippedMetrics.crosswindStability;
+
+    const lightboxHtml = this.renderGaragePartLightbox(previewBikeObj, previewWheelObj);
+
     this.root.innerHTML = `
-      <div class="split-backdrop interactive">
-        <div class="split-shell">
-          <div class="split-topbar">
-            <div class="split-heading">
-              <span class="split-heading-tag">BIKE GARAGE</span>
-              <h2 class="split-heading-title">車庫工坊・台灣三大車廠 × 輪組改裝 × 車架塗裝</h2>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <div class="coin-pill">🪙 ${save.coins} 金幣</div>
-              <button id="btn-close-modal" class="btn btn-small interactive">← 返回</button>
-            </div>
+      <div class="mk-menu-screen interactive">
+        ${this.renderMenuBackdropDecor()}
+        <div class="mk-menu-shell">
+          ${this.renderMkHeader({
+            title: '車庫工坊・三大車廠 × 輪組改裝 × 塗裝貼紙',
+            backBtnId: 'btn-close-modal',
+            backBtnLabel: '← 返回主選單',
+            coins: save.coins,
+          })}
+
+          <div class="mk-tab-bar">
+            <button class="tab-btn mk-tab-btn interactive ${tab === 'frame' ? 'active' : ''}" data-gtab="frame">🚲 三大車廠車架</button>
+            <button class="tab-btn mk-tab-btn interactive ${tab === 'wheel' ? 'active' : ''}" data-gtab="wheel">⚙️ 專業輪組改裝</button>
+            <button class="tab-btn mk-tab-btn interactive ${tab === 'paint' ? 'active' : ''}" data-gtab="paint">🎨 塗裝與貼紙</button>
           </div>
 
-          <div class="split-main">
-            <div class="split-left">
-              <div class="garage-tab-row">
-                <button class="tab-btn interactive ${tab === 'frame' ? 'active' : ''}" data-gtab="frame">🚲 台灣三大車廠</button>
-                <button class="tab-btn interactive ${tab === 'wheel' ? 'active' : ''}" data-gtab="wheel">⚙️ 經典輪組改裝</button>
-                <button class="tab-btn interactive ${tab === 'paint' ? 'active' : ''}" data-gtab="paint">🎨 車架塗裝客製</button>
+          <div class="mk-menu-body mk-split-body mk-garage-body">
+            <div class="mk-split-left">
+              <div class="mk-card mk-garage-left-card">
+                <div class="mk-checkered-header">
+                  <span class="mk-checkered-pill">${tab === 'frame' ? '🚲 車架品牌型錄（點擊看外觀）' : tab === 'wheel' ? '⚙️ 輪組升級型錄（點擊看外觀）' : '🎨 塗裝與台灣貼紙工坊'}</span>
+                </div>
+                <div class="mk-garage-left-inner">
+                  ${leftContentHtml}
+                </div>
               </div>
-              ${leftContentHtml}
             </div>
 
-            <div class="split-right ${isFeaturedLegend ? 'split-right-legend' : ''}" style="--feat-accent:${previewBikeObj.accentColor};">
-              <div class="split-featured-stage">
-                ${garageRiderBadgeHtml}
-                ${previewFrameHtml}
-                <div class="split-ult-chip ${isFeaturedLegend ? 'legend-ult-chip' : ''}" style="margin-top:6px;">${rightChipText}</div>
+            <div class="mk-card mk-garage-right-card ${isFeaturedLegend ? 'mk-garage-right-legend' : ''}" style="--feat-accent:${previewBikeObj.accentColor};">
+              <div class="mk-card-head ${isFeaturedLegend ? 'mk-head-gold' : 'mk-head-sky'}">
+                <span class="mk-card-head-title">${rightHeaderTitle}</span>
+                <span class="mk-head-chip">${rightHeaderSub}</span>
               </div>
 
-              <div class="split-name-banner ${isFeaturedLegend ? 'legend-name-banner' : ''}">
-                <span class="split-banner-name">${rightHeaderTitle}</span>
-                <span class="split-banner-title">${rightHeaderSub}</span>
-              </div>
-
-              <!-- Real 60Hz Martin Physics Telemetry Preview -->
-              <div class="char-spec-grid">
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">整車重量</span>
-                  <span class="char-spec-v">${previewBikeKg.toFixed(2)} kg</span>
+              <div class="mk-garage-right-inner">
+                <div class="split-featured-stage mk-garage-stage">
+                  ${garageRiderBadgeHtml}
+                  ${previewFrameHtml}
+                  <div class="split-ult-chip ${isFeaturedLegend ? 'legend-ult-chip' : ''}" style="margin-top:6px;">${rightChipText}</div>
                 </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">實測風阻 CdA</span>
-                  <span class="char-spec-v">${previewCda.toFixed(3)} m²</span>
-                </div>
-                <div class="char-spec-pill">
-                  <span class="char-spec-k">抽車爆發倍率</span>
-                  <span class="char-spec-v">${previewSprintMult.toFixed(2)}x</span>
-                </div>
-              </div>
 
-              <div class="split-stats-box">
-                ${this.statBarHtml('車重輕量', Math.round(((9.6 - previewBikeKg) / 3.3) * 100), 'linear-gradient(90deg, #f472b6, #db2777)')}
-                ${this.statBarHtml('空力降阻', Math.round((1 - (1 - previewBikeObj.aeroDragReduction) * (1 - previewWheelObj.aeroDragReduction)) * 420), 'linear-gradient(90deg, #22d3ee, #0284c7)')}
-                ${this.statBarHtml('爬坡效率', Math.round(((previewBikeObj.climbBonus + previewWheelObj.sprintBurstBonus) / 0.37) * 100), 'linear-gradient(90deg, #fb923c, #ea580c)')}
-                ${this.statBarHtml('總重表現', Math.max(18, Math.round(((86 - previewTotalKg) / 26) * 100)), 'linear-gradient(90deg, #4ade80, #16a34a)')}
-              </div>
+                ${rightSpecCardHtml}
 
-              <div class="split-right-actions" style="display:flex;flex-direction:column;gap:6px;width:100%;">
-                ${rightActionHtml}
+                <!-- Live +/- Stat Deltas (Weight, Flat Speed, Climbing Ratio, Crosswind Stability) -->
+                <div class="mk-telemetry-subcard">
+                  <div class="garage-delta-grid" aria-label="即時性能對比數據">
+                    <div class="garage-delta-pill">
+                      <span class="garage-delta-k">⚖️ 整車重量</span>
+                      <div class="garage-delta-v-row">
+                        <span class="garage-delta-v">${previewMetrics.bikeWeightKg.toFixed(2)} kg</span>
+                        ${this.formatStatDelta(deltaWeight, 'kg', 2, true)}
+                      </div>
+                    </div>
+                    <div class="garage-delta-pill">
+                      <span class="garage-delta-k">⚡ 平路巡航極速</span>
+                      <div class="garage-delta-v-row">
+                        <span class="garage-delta-v">${previewMetrics.flatSpeedKmh.toFixed(1)} km/h</span>
+                        ${this.formatStatDelta(deltaFlatSpeed, '', 1, false)}
+                      </div>
+                    </div>
+                    <div class="garage-delta-pill">
+                      <span class="garage-delta-k">⛰️ 爬坡推力比</span>
+                      <div class="garage-delta-v-row">
+                        <span class="garage-delta-v">${previewMetrics.climbWPerKg.toFixed(2)} W/kg</span>
+                        ${this.formatStatDelta(deltaClimbRatio, '', 2, false)}
+                      </div>
+                    </div>
+                    <div class="garage-delta-pill">
+                      <span class="garage-delta-k">🌬️ 側風穩定度</span>
+                      <div class="garage-delta-v-row">
+                        <span class="garage-delta-v">${previewMetrics.crosswindStability}%</span>
+                        ${this.formatStatDelta(deltaCrosswind, '%', 0, false)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="split-right-actions" style="display:flex;flex-direction:column;gap:6px;width:100%;">
+                  ${rightActionHtml}
+                </div>
               </div>
             </div>
           </div>
         </div>
+        ${lightboxHtml}
       </div>
     `;
 
-    this.root.querySelector('#btn-close-modal')?.addEventListener('click', () => this.cb.onOpenModal('none'));
+    // Clear bounce flag after rendering so subsequent filter clicks don't replay it
+    if (isFreshSpringLock) {
+      this.garageEquipBounceKind = 'none';
+    }
+
+    // Bind interactive drag-to-tilt & cursor-reactive specular on the bike preview stage
+    this.bindGarageStageTilt(save.paintFinishId);
+
+    // Bind cursor-reactive carbon/metal specular highlights on part cards
+    this.root.querySelectorAll<HTMLElement>('.garage-tier-card').forEach((card) => {
+      card.addEventListener('pointermove', (ev) => {
+        const rect = card.getBoundingClientRect();
+        const x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+        const y = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+        card.style.setProperty('--mx', `${x.toFixed(1)}%`);
+        card.style.setProperty('--my', `${y.toFixed(1)}%`);
+      });
+    });
+
+    this.root.querySelector('#btn-close-modal')?.addEventListener('click', () => {
+      this.garageInspectLightbox = 'none';
+      this.cb.onOpenModal('none');
+    });
     this.root.querySelector('#btn-go-ride')?.addEventListener('click', () => this.cb.onStartRace());
     this.root.querySelector('#btn-equip-bike')?.addEventListener('click', () => this.cb.onSelectBike(focusBike.id));
     this.root.querySelector('#btn-buy-bike')?.addEventListener('click', () => this.cb.onSelectBike(focusBike.id));
@@ -1499,54 +2584,258 @@ export class GameUI {
       this.cb.onPreviewWheelSound(focusWheel.ratchetTier, focusWheel.ratchetPitchHz);
     });
 
+    // Part View Switcher on the Showcase Stage (整車 / 輪組 / 傳動 / 塗裝貼紙)
+    this.root.querySelectorAll<HTMLElement>('[data-gview]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.cb.onGarageClickSfx?.(false);
+        this.garagePartView = btn.dataset.gview as 'bike' | 'wheel' | 'drivetrain' | 'custom_svg';
+        this.renderGarageModal(save);
+      });
+    });
+
+    // Open Enlarged Part Inspection Lightbox from stage button
+    this.root.querySelector<HTMLElement>('#btn-garage-inspect')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.cb.onGarageClickSfx?.(true);
+      const part = (ev.currentTarget as HTMLElement).dataset.inspectPart as 'bike' | 'wheel' | 'drivetrain';
+      this.garageInspectLightbox = part ?? 'bike';
+      this.renderGarageModal(save);
+    });
+
+    // Open Enlarged Part Inspection Lightbox directly from 🔍 chip on any Bike/Wheel card
+    this.root.querySelectorAll<HTMLElement>('[data-card-inspect]').forEach((chip) => {
+      chip.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.cb.onGarageClickSfx?.(true);
+        const kind = chip.dataset.cardInspect as 'bike' | 'wheel';
+        const targetId = chip.dataset.targetId ?? null;
+        if (kind === 'bike' && targetId) {
+          this.previewBikeId = targetId;
+          this.garagePartView = 'bike';
+        } else if (kind === 'wheel' && targetId) {
+          this.previewWheelId = targetId;
+          this.garagePartView = 'wheel';
+        }
+        this.garageInspectLightbox = kind;
+        this.renderGarageModal(save);
+      });
+    });
+
+    // Lightbox internal controls (close, switch part view, ratchet preview)
+    this.root.querySelector('#btn-close-lightbox')?.addEventListener('click', () => {
+      this.cb.onGarageClickSfx?.(false);
+      this.garageInspectLightbox = 'none';
+      this.renderGarageModal(save);
+    });
+    this.root.querySelector('#btn-close-lightbox-ok')?.addEventListener('click', () => {
+      this.cb.onGarageClickSfx?.(false);
+      this.garageInspectLightbox = 'none';
+      this.renderGarageModal(save);
+    });
+    this.root.querySelector('#garage-lightbox-backdrop')?.addEventListener('click', (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.cb.onGarageClickSfx?.(false);
+        this.garageInspectLightbox = 'none';
+        this.renderGarageModal(save);
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-lb-part]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
+        this.garageInspectLightbox = btn.dataset.lbPart as 'bike' | 'wheel' | 'drivetrain';
+        this.renderGarageModal(save);
+      });
+    });
+    this.root.querySelector('#btn-lb-ratchet')?.addEventListener('click', () => {
+      this.cb.onPreviewWheelSound(previewWheelObj.ratchetTier, previewWheelObj.ratchetPitchHz);
+    });
+
     this.root.querySelectorAll<HTMLElement>('[data-gtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.activeGarageTab = btn.dataset.gtab as 'frame' | 'wheel' | 'paint';
+        this.cb.onGarageClickSfx?.(false);
+        const nextTab = btn.dataset.gtab as 'frame' | 'wheel' | 'paint';
+        this.activeGarageTab = nextTab;
+        if (nextTab === 'frame') this.garagePartView = 'bike';
+        else if (nextTab === 'wheel') this.garagePartView = 'wheel';
+        else this.garagePartView = 'custom_svg';
+        this.renderGarageModal(save);
+      });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-psub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
+        this.activePaintSubTab = btn.dataset.psub as 'paint_style' | 'stickers';
+        this.garagePartView = 'custom_svg';
         this.renderGarageModal(save);
       });
     });
     this.root.querySelectorAll<HTMLElement>('[data-bike-brand]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
         this.activeBikeBrandFilter = btn.dataset.bikeBrand as 'all' | BikeBrandId;
+        this.renderGarageModal(save);
+      });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-bike-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
+        const raw = btn.dataset.bikeTier;
+        this.activeBikeTierFilter = raw === 'all' ? 'all' : (Number(raw) as 1 | 2 | 3);
         this.renderGarageModal(save);
       });
     });
     this.root.querySelectorAll<HTMLElement>('[data-wheel-brand]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
         this.activeWheelBrandFilter = btn.dataset.wheelBrand as 'all' | WheelBrandId;
+        this.renderGarageModal(save);
+      });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-wheel-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
+        const raw = btn.dataset.wheelTier;
+        this.activeWheelTierFilter = raw === 'all' ? 'all' : (Number(raw) as 1 | 2 | 3);
         this.renderGarageModal(save);
       });
     });
     this.root.querySelectorAll<HTMLElement>('[data-bike-id]').forEach((card) => {
       card.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(true);
         this.previewBikeId = card.dataset.bikeId ?? null;
+        this.garagePartView = 'bike';
         this.renderGarageModal(save);
       });
     });
     this.root.querySelectorAll<HTMLElement>('[data-wheel-id]').forEach((card) => {
       card.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(true);
         this.previewWheelId = card.dataset.wheelId ?? null;
+        this.garagePartView = 'wheel';
         this.renderGarageModal(save);
       });
     });
     this.root.querySelectorAll<HTMLElement>('[data-finish-id]').forEach((card) => {
       card.addEventListener('click', () => {
+        this.garagePartView = 'custom_svg';
         const fid = card.dataset.finishId as PaintFinishId;
         this.cb.onSelectPaintFinish(fid);
       });
     });
     this.root.querySelectorAll<HTMLElement>('[data-color-id]').forEach((card) => {
       card.addEventListener('click', () => {
+        this.garagePartView = 'custom_svg';
         const cid = card.dataset.colorId as PaintColorId;
         this.cb.onSelectPaintColor(cid);
       });
     });
-    this.root.querySelectorAll<HTMLElement>('[data-glight]').forEach((btn) => {
+    this.root.querySelectorAll<HTMLElement>('[data-pattern-id]').forEach((card) => {
+      card.addEventListener('click', () => {
+        this.garagePartView = 'custom_svg';
+        const pid = card.dataset.patternId as PaintPatternId;
+        this.cb.onSelectPaintPattern(pid);
+      });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-sticker-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.cb.onGarageClickSfx?.(false);
+        this.garagePartView = 'custom_svg';
+        this.activeStickerSlot = btn.dataset.stickerSlot as StickerSlotId;
+        this.renderGarageModal(save);
+      });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-sticker-id]').forEach((card) => {
+      card.addEventListener('click', () => {
+        this.garagePartView = 'custom_svg';
+        const sid = card.dataset.stickerId as StickerId;
+        this.cb.onSelectSticker(this.activeStickerSlot, sid);
+      });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-st-scale]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.garagePartView = 'custom_svg';
+        const sc = btn.dataset.stScale as StickerScaleId;
+        this.cb.onUpdateStickerTransform(this.activeStickerSlot, { scale: sc });
+      });
+    });
+    this.root.querySelector<HTMLElement>('[data-st-flip]')?.addEventListener('click', () => {
+      this.garagePartView = 'custom_svg';
+      const curFlip = Boolean(save.bikeStickers[this.activeStickerSlot]?.flipX);
+      this.cb.onUpdateStickerTransform(this.activeStickerSlot, { flipX: !curFlip });
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-glight]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.cb.onGarageClickSfx?.(false);
         this.previewLighting = btn.dataset.glight as 'noon' | 'sunset' | 'night';
         this.renderGarageModal(save);
       });
     });
+  }
+
+  private bindGarageStageTilt(finishId: PaintFinishId): void {
+    const stage = this.root.querySelector<HTMLElement>('#garage-bike-stage');
+    const rig = this.root.querySelector<HTMLElement>('#garage-tilt-rig');
+    const svg = this.root.querySelector<SVGElement>('#garage-bike-svg');
+    if (!stage || !rig) return;
+
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+
+    const applyTilt = (dxNorm: number, dyNorm: number) => {
+      const rotY = Math.max(-24, Math.min(24, dxNorm * 24));
+      const rotX = Math.max(-14, Math.min(14, -dyNorm * 14));
+      rig.style.transform = `rotateX(${rotX.toFixed(1)}deg) rotateY(${rotY.toFixed(1)}deg) scale(1.03)`;
+      stage.style.setProperty('--spec-x', `${(50 + dxNorm * 38).toFixed(1)}%`);
+      stage.style.setProperty('--spec-y', `${(38 + dyNorm * 32).toFixed(1)}%`);
+      if (svg && finishId === 'chameleon') {
+        const hue = Math.round(rotY * 4.5 + rotX * 2.5);
+        svg.style.animation = 'none';
+        svg.style.filter = `hue-rotate(${hue}deg) drop-shadow(0 8px 14px rgba(56, 189, 248, 0.45))`;
+      }
+    };
+
+    stage.addEventListener('pointerdown', (ev) => {
+      if ((ev.target as HTMLElement)?.closest('.garage-light-switch, .garage-zoom-btn')) return;
+      dragging = true;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      rig.classList.add('is-dragging');
+      stage.setPointerCapture?.(ev.pointerId);
+    });
+
+    stage.addEventListener('pointermove', (ev) => {
+      const rect = stage.getBoundingClientRect();
+      if (dragging) {
+        const dxNorm = (ev.clientX - startX) / Math.max(40, rect.width * 0.45);
+        const dyNorm = (ev.clientY - startY) / Math.max(40, rect.height * 0.45);
+        applyTilt(dxNorm, dyNorm);
+      } else {
+        // Subtle cursor-reactive specular sheen even on hover
+        const hx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+        const hy = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+        stage.style.setProperty('--spec-x', `${hx.toFixed(1)}%`);
+        stage.style.setProperty('--spec-y', `${hy.toFixed(1)}%`);
+      }
+    });
+
+    const release = () => {
+      if (!dragging) return;
+      dragging = false;
+      rig.classList.remove('is-dragging');
+      rig.style.transform = '';
+      stage.style.setProperty('--spec-x', '50%');
+      stage.style.setProperty('--spec-y', '38%');
+      if (svg && finishId === 'chameleon') {
+        svg.style.animation = '';
+        svg.style.filter = '';
+      }
+    };
+
+    stage.addEventListener('pointerup', release);
+    stage.addEventListener('pointercancel', release);
   }
 
   private renderMedalsModal(save: SaveData): void {
@@ -1558,22 +2847,23 @@ export class GameUI {
       const meta = getMedalStyleMeta(r.id);
       const svg = renderCustomMedalSvg(r.id, Boolean(m), 56);
       return `
-        <div class="route-card ${isAnnual ? 'medal-card-annual' : ''}" style="opacity:${m ? 1 : 0.72};cursor:default;display:flex;align-items:center;gap:12px;">
-          ${svg}
-          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;">
-            <div class="route-top" style="gap:6px;">
-              <span style="font-weight:900;font-size:15px;">${r.medalName}</span>
-              <span class="tag ${isAnnual ? 'tag-annual' : ''}">${r.name}</span>
-            </div>
-            <div style="font-size:11.5px;font-weight:800;color:${m ? '#b45309' : '#64748b'};">
-              ${meta.designTag}
-            </div>
-            <div style="font-size:12px;font-weight:700;color:#475569;">
-              ${
-                m
-                  ? `最佳名次：第 ${m.bestRank} 名・最快紀錄：${this.formatTime(m.bestTimeSec)}`
-                  : `尚未獲得（${r.regionLabel}・約 ${r.targetDurationMin} 分鐘），完賽即可解鎖！`
-              }
+        <div class="mk-card mk-medal-card ${isAnnual ? 'medal-card-annual' : ''} ${m ? 'selected' : ''}" style="opacity:${m ? 1 : 0.84};">
+          ${m ? '<span class="mk-selected-badge mk-selected-sm">★ UNLOCKED!</span>' : ''}
+          <div class="mk-medal-card-inner">
+            ${svg}
+            <div class="mk-medal-meta">
+              <div class="mk-medal-top">
+                <span class="mk-medal-name">${r.medalName}</span>
+                <span class="mk-info-pill ${isAnnual ? 'mk-pill-annual' : ''}">${r.name}</span>
+              </div>
+              <div class="mk-medal-design" style="color:${m ? '#b45309' : '#64748b'};">${meta.designTag}</div>
+              <div class="mk-medal-record">
+                ${
+                  m
+                    ? `🏅 最佳名次：第 ${m.bestRank} 名・最快紀錄：${this.formatTime(m.bestTimeSec)}`
+                    : `尚未獲得（${r.regionLabel}・約 ${r.targetDurationMin} 分鐘），完賽即可解鎖！`
+                }
+              </div>
             </div>
           </div>
         </div>
@@ -1583,19 +2873,56 @@ export class GameUI {
     const earnedCount = Object.keys(save.medals).length;
     const annualEarned = annualRoutes.filter((r) => Boolean(save.medals[r.id])).length;
 
-    this.root.innerHTML = `
-      <div class="modal-backdrop interactive">
-        <div class="modal-card">
-          <div class="modal-header">
-            <h2 class="modal-title">🏆 榮譽獎牌牆（${earnedCount}/${ROUTES.length}・累計完賽 ${save.totalRaces} 場）</h2>
-            <button id="btn-close-modal" class="btn btn-small">返回</button>
+    const sprintRowsHtml = (save.shuisheSprintLeaderboard ?? [])
+      .slice(0, 6)
+      .map((entry, idx) => {
+        const rankIcon = idx === 0 ? '👑' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+        return `
+          <div class="sprint-lb-row ${entry.isPlayer ? 'is-player' : ''}">
+            <span>${rankIcon}</span>
+            <span>${entry.name}${entry.isPlayer ? '（你）' : ''}</span>
+            <span style="color:#7dd3fc;">⚡ ${entry.peakSpeedKmh.toFixed(1)} km/h</span>
+            <span style="color:#fde047;">⏱️ ${entry.timeSec.toFixed(2)}s</span>
           </div>
-          <div class="modal-body">
-            <div class="medal-section-title">🏆 年度三大指標賽事獎牌（${annualEarned}/${annualRoutes.length}）</div>
-            <div class="route-grid">${annualRoutes.map((r) => renderMedalCard(r, true)).join('')}</div>
+        `;
+      })
+      .join('');
 
-            <div class="medal-section-title" style="margin-top:8px;">🏅 北中南練車與高山魔王獎牌（${earnedCount - annualEarned}/${dailyRoutes.length}）</div>
-            <div class="route-grid">${dailyRoutes.map((r) => renderMedalCard(r, false)).join('')}</div>
+    const sprintPbText =
+      save.shuisheSprintBestSec !== null
+        ? `個人最佳 PB：${save.shuisheSprintBestSec.toFixed(2)}s`
+        : '尚無紀錄・快去日月潭木棧道挑戰！';
+
+    this.root.innerHTML = `
+      <div class="mk-menu-screen interactive">
+        ${this.renderMenuBackdropDecor()}
+        <div class="mk-menu-shell">
+          ${this.renderMkHeader({
+            title: `榮譽獎牌牆與排行榜（${earnedCount}/${ROUTES.length}・完賽 ${save.totalRaces} 場）`,
+            backBtnId: 'btn-close-modal',
+            backBtnLabel: '← 返回主選單',
+            coins: save.coins,
+          })}
+
+          <div class="mk-menu-body mk-medals-body">
+            <div class="mk-card mk-lb-card">
+              <div class="mk-checkered-header">
+                <span class="mk-checkered-pill">⚡ 水社段衝刺王榮譽榜（日月潭木棧道計時賽）</span>
+              </div>
+              <div class="mk-lb-inner">
+                <div class="mk-lb-badges">
+                  <span class="sprint-lb-badge">${sprintPbText}</span>
+                  ${save.shuisheSprintBadgeEarned ? '<span class="sprint-lb-badge" style="background:#facc15;color:#1e293b;">👑 已獲衝刺王徽章</span>' : ''}
+                </div>
+                <div class="sprint-lb-table">${sprintRowsHtml}</div>
+              </div>
+            </div>
+
+            <div class="mk-section-ribbon">🏆 年度三大指標賽事獎牌（${annualEarned}/${annualRoutes.length}）</div>
+            <div class="mk-medal-grid">${annualRoutes.map((r) => renderMedalCard(r, true)).join('')}</div>
+
+            <div class="mk-section-ribbon">🏅 北中南練車與高山魔王獎牌（${earnedCount - annualEarned}/${dailyRoutes.length}）</div>
+            <div class="mk-medal-grid">${dailyRoutes.map((r) => renderMedalCard(r, false)).join('')}</div>
           </div>
         </div>
       </div>
@@ -1833,75 +3160,79 @@ export class GameUI {
     }
 
     this.root.innerHTML = `
-      <div class="split-backdrop interactive">
-        <div class="split-shell training-shell">
-          <div class="split-topbar">
-            <div class="split-heading">
-              <span class="split-heading-tag">CAREER TRAINING・生涯訓練</span>
-              <h2 class="split-heading-title">⛰️ 爬坡重複衝刺訓練小遊戲</h2>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <div class="coin-pill">🪙 ${save.coins} 金幣</div>
-              <button id="btn-close-train" class="btn btn-small interactive">← 返回</button>
-            </div>
-          </div>
+      <div class="mk-menu-screen interactive">
+        ${this.renderMenuBackdropDecor()}
+        <div class="mk-menu-shell">
+          ${this.renderMkHeader({
+            title: '生涯訓練・爬坡重複衝刺訓練小遊戲',
+            backBtnId: 'btn-close-train',
+            backBtnLabel: '← 返回主選單',
+            coins: save.coins,
+          })}
 
-          <div class="train-main-card">
-            <div class="train-rider-strip">
-              <img src="${char.portraitPath}" alt="${char.name}" style="border-color:${char.accentColor};" />
-              <div class="train-rider-info">
-                <div class="train-rider-name">${char.name} <span style="font-size:13px;color:#38bdf8;">（已完成 ${boost.sessionsCompleted} 次訓練）</span></div>
-                <div class="train-rider-stats">
-                  FTP <b>${char.physics.ftpWatts + boost.ftpBonus}W</b>${boost.ftpBonus ? ` (+${boost.ftpBonus})` : ''} ｜
-                  W' <b>${(char.physics.wPrimeKj + boost.wPrimeBonusKj).toFixed(1)}kJ</b>${boost.wPrimeBonusKj ? ` (+${boost.wPrimeBonusKj.toFixed(1)})` : ''} ｜
-                  衝刺 <b>${(char.physics.sprintMultiplier + boost.sprintBonus).toFixed(2)}x</b>${boost.sprintBonus ? ` (+${boost.sprintBonus.toFixed(2)})` : ''}
+          <div class="mk-menu-body mk-train-body">
+            <div class="mk-card mk-train-card">
+              <div class="mk-checkered-header">
+                <span class="mk-checkered-pill">⛰️ ${curInterval.title}・坡度 ${curInterval.grade}</span>
+              </div>
+              <div class="mk-train-card-inner">
+                <div class="train-rider-strip mk-train-rider-strip">
+                  <img src="${char.portraitPath}" alt="${char.name}" style="border-color:${char.accentColor};" />
+                  <div class="train-rider-info">
+                    <div class="train-rider-name">${char.name} <span style="font-size:13px;color:#0284c7;">（已完成 ${boost.sessionsCompleted} 次訓練）</span></div>
+                    <div class="train-rider-stats">
+                      FTP <b>${char.physics.ftpWatts + boost.ftpBonus}W</b>${boost.ftpBonus ? ` (+${boost.ftpBonus})` : ''} ｜
+                      W' <b>${(char.physics.wPrimeKj + boost.wPrimeBonusKj).toFixed(1)}kJ</b>${boost.wPrimeBonusKj ? ` (+${boost.wPrimeBonusKj.toFixed(1)})` : ''} ｜
+                      衝刺 <b>${(char.physics.sprintMultiplier + boost.sprintBonus).toFixed(2)}x</b>${boost.sprintBonus ? ` (+${boost.sprintBonus.toFixed(2)})` : ''}
+                    </div>
+                  </div>
+                  <div class="train-interval-pill">
+                    <span>${curInterval.title}</span>
+                    <b>坡度 ${curInterval.grade}</b>
+                  </div>
                 </div>
-              </div>
-              <div class="train-interval-pill">
-                <span>${curInterval.title}</span>
-                <b>坡度 ${curInterval.grade}</b>
+
+                <!-- Visual Steep Virtual Climb Stage -->
+                <div class="train-slope-stage">
+                  <svg class="train-slope-svg" viewBox="0 0 400 160" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="slopeSky" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#0284c7" />
+                        <stop offset="65%" stop-color="#38bdf8" />
+                        <stop offset="100%" stop-color="#bae6fd" />
+                      </linearGradient>
+                      <linearGradient id="slopeHill" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#16a34a" />
+                        <stop offset="60%" stop-color="#15803d" />
+                        <stop offset="100%" stop-color="#0f766e" />
+                      </linearGradient>
+                    </defs>
+                    <rect x="0" y="0" width="400" height="160" fill="url(#slopeSky)" />
+                    <polygon points="0,155 400,25 400,160 0,160" fill="url(#slopeHill)" />
+                    <line x1="25" y1="142" x2="365" y2="36" stroke="#334155" stroke-width="14" stroke-linecap="round" />
+                    <line x1="25" y1="142" x2="365" y2="36" stroke="#facc15" stroke-width="2.5" stroke-dasharray="10 8" />
+                  </svg>
+                  <div class="train-summit-flag">🏁 頂點</div>
+                  <div id="train-rider-marker" class="train-rider-marker" style="left:${rx.toFixed(1)}%;top:${ry.toFixed(1)}%;border-color:${char.accentColor};">
+                    <img src="${char.portraitPath}" alt="${char.name}" />
+                  </div>
+                  <div class="train-live-hud">
+                    <div class="train-metric"><span>倒數計時</span><b id="train-timer">${st.timeLeftSec.toFixed(1)}s</b></div>
+                    <div class="train-metric"><span>輸出功率</span><b id="train-watts">${Math.round(st.powerWatts)} W</b></div>
+                    <div class="train-metric"><span>迴轉速</span><b id="train-rpm">${Math.round(st.cadenceRpm)} RPM</b></div>
+                    <div class="train-metric"><span>攻頂進度</span><b id="train-pct">${Math.round(st.climbPct)}%</b></div>
+                  </div>
+                </div>
+
+                <div class="train-bar-wrap">
+                  <div class="train-bar-track">
+                    <div id="train-progress-fill" class="train-bar-fill" style="width:${st.climbPct.toFixed(1)}%;"></div>
+                  </div>
+                </div>
+
+                ${actionAreaHtml}
               </div>
             </div>
-
-            <!-- Visual Steep Virtual Climb Stage -->
-            <div class="train-slope-stage">
-              <svg class="train-slope-svg" viewBox="0 0 400 160" preserveAspectRatio="none" aria-hidden="true">
-                <defs>
-                  <linearGradient id="slopeSky" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#0284c7" />
-                    <stop offset="65%" stop-color="#38bdf8" />
-                    <stop offset="100%" stop-color="#bae6fd" />
-                  </linearGradient>
-                  <linearGradient id="slopeHill" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stop-color="#16a34a" />
-                    <stop offset="60%" stop-color="#15803d" />
-                    <stop offset="100%" stop-color="#0f766e" />
-                  </linearGradient>
-                </defs>
-                <rect x="0" y="0" width="400" height="160" fill="url(#slopeSky)" />
-                <polygon points="0,155 400,25 400,160 0,160" fill="url(#slopeHill)" />
-                <line x1="25" y1="142" x2="365" y2="36" stroke="#334155" stroke-width="14" stroke-linecap="round" />
-                <line x1="25" y1="142" x2="365" y2="36" stroke="#facc15" stroke-width="2.5" stroke-dasharray="10 8" />
-              </svg>
-              <div class="train-summit-flag">🏁 頂點</div>
-              <div id="train-rider-marker" class="train-rider-marker" style="left:${rx.toFixed(1)}%;top:${ry.toFixed(1)}%;border-color:${char.accentColor};">
-                <img src="${char.portraitPath}" alt="${char.name}" />
-              </div>
-              <div class="train-live-hud">
-                <div class="train-metric"><span>倒數計時</span><b id="train-timer">${st.timeLeftSec.toFixed(1)}s</b></div>
-                <div class="train-metric"><span>輸出功率</span><b id="train-watts">${Math.round(st.powerWatts)} W</b></div>
-                <div class="train-metric"><span>迴轉速</span><b id="train-rpm">${Math.round(st.cadenceRpm)} RPM</b></div>
-                <div class="train-metric"><span>攻頂進度</span><b id="train-pct">${Math.round(st.climbPct)}%</b></div>
-              </div>
-            </div>
-
-            <div class="train-bar-wrap">
-              <div class="train-bar-track">
-                <div id="train-progress-fill" class="train-bar-fill" style="width:${st.climbPct.toFixed(1)}%;"></div>
-              </div>
-            </div>
-
-            ${actionAreaHtml}
           </div>
         </div>
       </div>
@@ -2053,11 +3384,28 @@ export class GameUI {
             <!-- Contextual status pills (hidden when inactive so center screen stays clean) -->
             <div class="glass-center-alerts">
               <div class="stage4-hud-pills">
+                <div id="hud-alt-temp-pill" class="altitude-temp-pill" style="display:none;">⛰️ 海拔 450m ｜ 🌡️ 20.0°C</div>
+                <div id="hud-cold-limit-pill" class="cold-limit-pill" style="display:none;">🥶 低溫極限・持續踩踏保暖</div>
                 <div id="hud-lap-pill" class="lap-hud-pill" style="display:none;">🔄 第 1/2 圈</div>
                 <div id="hud-cutoff-pill" class="cutoff-pill" style="display:none;">⏱️ 關門倒數 7:00</div>
                 <div id="hud-hypoxia-pill" class="hypoxia-pill" style="display:none;">🫁 高山缺氧</div>
                 <div id="hud-headlight-pill" class="headlight-pill" style="display:none;">🔦 車燈 ON</div>
                 <div id="hud-shift-hint" class="shift-hint-pill" style="display:none;"></div>
+              </div>
+              <div id="hud-sprint-box" class="hud-sprint-box" style="display:none;" aria-label="水社段衝刺王計時器">
+                <div class="hud-sprint-top">
+                  <span id="hud-sprint-title">⚡ 水社段衝刺王・木棧道計時</span>
+                  <span id="hud-sprint-delta" class="hud-sprint-delta ahead">目標 14.5s</span>
+                </div>
+                <div class="hud-sprint-main">
+                  <span id="hud-sprint-timer" class="hud-sprint-timer">0.00s</span>
+                  <div class="hud-sprint-metrics">
+                    <span id="hud-sprint-peak">⚡ 0.0 km/h</span>
+                  </div>
+                </div>
+                <div class="hud-sprint-track">
+                  <div id="hud-sprint-fill" class="hud-sprint-fill"></div>
+                </div>
               </div>
               <div id="hud-banner" class="hud-banner" style="display:none;"></div>
               <div id="hud-bonk-alert" class="bonk-alert-pill" style="display:none;">⚠️ 撞牆 BONKING！請立刻喝水或吃能量膠！</div>
@@ -2065,7 +3413,7 @@ export class GameUI {
             </div>
           </div>
 
-          <!-- TOP-RIGHT: Rank Card + Compact Utility Controls + Ultimate Pill -->
+          <!-- TOP-RIGHT: Rank Card + Compact Utility Controls -->
           <div class="glass-hud-right">
             <div id="hud-rank-wrap" class="glass-card glass-rank-card" aria-label="即時名次">
               <span class="glass-rank-pre">第</span>
@@ -2078,11 +3426,6 @@ export class GameUI {
               <button id="hud-mute" class="glass-icon-btn interactive" aria-label="切換音效" title="切換音效 (M)">${hud.muted ? '🔇' : '🔊'}</button>
               <button id="hud-pause" class="glass-icon-btn interactive" aria-label="暫停" title="暫停 (P/Esc)">⏸</button>
             </div>
-
-            <button id="btn-ultimate" data-testid="ultimate-button" class="glass-ult-btn interactive" type="button" title="發動專屬必殺技 (Shift / X)">
-              <div id="hud-ult-fill" class="glass-ult-fill" style="width:25%;"></div>
-              <span id="hud-ult-label" class="glass-ult-label">🔥 必殺技 25%</span>
-            </button>
           </div>
         </div>
 
@@ -2109,11 +3452,17 @@ export class GameUI {
           </div>
         </aside>
 
-        <!-- Mobile-only Touch Controls (hidden on desktop so bottom/center stay 100% clean) -->
+        <!-- Bottom Controls Dock: Ultimate Button (always accessible at bottom) + Mobile Touch Controls -->
         <div class="glass-touch-dock">
           <div class="touch-steer-group">
             <button id="touch-left" class="touch-btn" aria-label="左轉">◀</button>
             <button id="touch-right" class="touch-btn" aria-label="右轉">▶</button>
+          </div>
+          <div class="glass-ult-dock">
+            <button id="btn-ultimate" data-testid="ultimate-button" class="glass-ult-btn interactive" type="button" title="發動專屬必殺技 (Shift / X)">
+              <div id="hud-ult-fill" class="glass-ult-fill" style="width:25%;"></div>
+              <span id="hud-ult-label" class="glass-ult-label">🔥 必殺技 25%</span>
+            </button>
           </div>
           <div class="touch-right-controls">
             <div class="touch-shift-group">
@@ -2151,6 +3500,8 @@ export class GameUI {
       lapPill: this.root.querySelector<HTMLElement>('#hud-lap-pill') ?? undefined,
       cutOffPill: this.root.querySelector<HTMLElement>('#hud-cutoff-pill') ?? undefined,
       hypoxiaPill: this.root.querySelector<HTMLElement>('#hud-hypoxia-pill') ?? undefined,
+      altTempPill: this.root.querySelector<HTMLElement>('#hud-alt-temp-pill') ?? undefined,
+      coldLimitPill: this.root.querySelector<HTMLElement>('#hud-cold-limit-pill') ?? undefined,
       headlightPill: this.root.querySelector<HTMLElement>('#hud-headlight-pill') ?? undefined,
       btnWater: this.root.querySelector<HTMLElement>('#btn-supply-water') ?? undefined,
       waterCdBar: this.root.querySelector<HTMLElement>('#water-cd-bar') ?? undefined,
@@ -2170,6 +3521,12 @@ export class GameUI {
       debugBtn: this.root.querySelector<HTMLElement>('#hud-debug') ?? undefined,
       debugPanel: this.root.querySelector<HTMLElement>('#debug-tuning-panel') ?? undefined,
       debugTelemetry: this.root.querySelector<HTMLElement>('#debug-telemetry') ?? undefined,
+      sprintBox: this.root.querySelector<HTMLElement>('#hud-sprint-box') ?? undefined,
+      sprintTitle: this.root.querySelector<HTMLElement>('#hud-sprint-title') ?? undefined,
+      sprintTimer: this.root.querySelector<HTMLElement>('#hud-sprint-timer') ?? undefined,
+      sprintPeak: this.root.querySelector<HTMLElement>('#hud-sprint-peak') ?? undefined,
+      sprintDelta: this.root.querySelector<HTMLElement>('#hud-sprint-delta') ?? undefined,
+      sprintFill: this.root.querySelector<HTMLElement>('#hud-sprint-fill') ?? undefined,
     };
 
     this.root.querySelector('#hud-debug')?.addEventListener('click', () => this.cb.onToggleDebug());
@@ -2456,6 +3813,25 @@ export class GameUI {
         this.hudEls.cutOffPill.style.display = 'none';
       }
     }
+    if (this.hudEls.altTempPill) {
+      if (hud.showElevation) {
+        const isCold = hud.ambientTempC <= 10.0;
+        const tempIcon = hud.ambientTempC <= 6.0 ? '❄️' : isCold ? '🌬️' : '🌡️';
+        this.hudEls.altTempPill.style.display = 'inline-flex';
+        this.hudEls.altTempPill.classList.toggle('alpine-cold', isCold);
+        this.hudEls.altTempPill.textContent = `⛰️ 海拔 ${hud.elevationM}m ｜ ${tempIcon} ${hud.ambientTempC.toFixed(1)}°C`;
+      } else {
+        this.hudEls.altTempPill.style.display = 'none';
+      }
+    }
+    if (this.hudEls.coldLimitPill) {
+      if (hud.coldWarningActive) {
+        this.hudEls.coldLimitPill.style.display = 'inline-flex';
+        this.hudEls.coldLimitPill.textContent = `🥶 低溫極限 ${hud.ambientTempC.toFixed(1)}°C・保持踩踏保暖`;
+      } else {
+        this.hudEls.coldLimitPill.style.display = 'none';
+      }
+    }
     if (this.hudEls.hypoxiaPill) {
       if (hud.hypoxiaFactor < 0.995) {
         this.hudEls.hypoxiaPill.style.display = 'inline-flex';
@@ -2466,6 +3842,60 @@ export class GameUI {
     }
     if (this.hudEls.headlightPill) {
       this.hudEls.headlightPill.style.display = hud.headlightOn ? 'inline-flex' : 'none';
+    }
+
+    if (this.hudEls.sprintBox) {
+      const sc = hud.sprintChallenge;
+      if (sc && sc.visible) {
+        this.hudEls.sprintBox.style.display = 'flex';
+        const isDone = sc.phase === 'finished' && sc.result;
+        this.hudEls.sprintBox.classList.toggle('sprint-finished', Boolean(isDone));
+        if (isDone && sc.result) {
+          const r = sc.result;
+          if (this.hudEls.sprintTitle) {
+            this.hudEls.sprintTitle.textContent = `${r.badgeTitle}・第 ${r.rank} 名`;
+          }
+          if (this.hudEls.sprintTimer) {
+            this.hudEls.sprintTimer.textContent = `${r.timeSec.toFixed(2)}s`;
+          }
+          if (this.hudEls.sprintPeak) {
+            this.hudEls.sprintPeak.textContent = `⚡ ${r.peakSpeedKmh.toFixed(1)} km/h｜+🪙${r.bonusCoins}`;
+          }
+          if (this.hudEls.sprintDelta) {
+            this.hudEls.sprintDelta.textContent = r.isNewRecord ? '✨ 新紀錄 PB!' : r.beatTarget ? '🎯 達標!' : `目標 ${r.targetTimeSec.toFixed(1)}s`;
+            this.hudEls.sprintDelta.className = `hud-sprint-delta ${r.isNewRecord || r.beatTarget ? 'ahead' : 'behind'}`;
+          }
+          if (this.hudEls.sprintFill) {
+            this.hudEls.sprintFill.style.width = '100%';
+          }
+        } else {
+          if (this.hudEls.sprintTitle) {
+            const pbHint = sc.bestTimeSec !== null ? `PB ${sc.bestTimeSec.toFixed(2)}s` : `目標 ${sc.targetTimeSec.toFixed(1)}s`;
+            this.hudEls.sprintTitle.textContent = `⚡ 水社段衝刺王・${pbHint}`;
+          }
+          if (this.hudEls.sprintTimer) {
+            this.hudEls.sprintTimer.textContent = `${sc.elapsedSec.toFixed(2)}s`;
+          }
+          if (this.hudEls.sprintPeak) {
+            this.hudEls.sprintPeak.textContent = `⚡ 極速 ${sc.peakSpeedKmh.toFixed(1)} km/h`;
+          }
+          if (this.hudEls.sprintDelta) {
+            if (sc.paceDeltaSec !== null) {
+              const ahead = sc.paceDeltaSec <= 0;
+              this.hudEls.sprintDelta.textContent = `${ahead ? '領先' : '落後'} ${ahead ? '' : '+'}${sc.paceDeltaSec.toFixed(2)}s`;
+              this.hudEls.sprintDelta.className = `hud-sprint-delta ${ahead ? 'ahead' : 'behind'}`;
+            } else {
+              this.hudEls.sprintDelta.textContent = '全力衝刺！';
+              this.hudEls.sprintDelta.className = 'hud-sprint-delta ahead';
+            }
+          }
+          if (this.hudEls.sprintFill) {
+            this.hudEls.sprintFill.style.width = `${Math.max(0, Math.min(100, sc.progressFrac * 100)).toFixed(1)}%`;
+          }
+        }
+      } else {
+        this.hudEls.sprintBox.style.display = 'none';
+      }
     }
 
     if (this.hudEls.banner) {
@@ -2480,16 +3910,19 @@ export class GameUI {
 
   private appendPauseModal(): void {
     const div = document.createElement('div');
-    div.className = 'modal-backdrop interactive';
+    div.className = 'modal-backdrop mk-pause-backdrop interactive';
     div.innerHTML = `
-      <div class="modal-card" style="max-width:400px;">
-        <div class="modal-header">
-          <h2 class="modal-title">⏸ 賽事暫停</h2>
+      <div class="mk-card mk-pause-card">
+        <div class="mk-card-head mk-head-red">
+          <span class="mk-card-head-title">⏸ 賽事暫停</span>
         </div>
-        <div class="modal-body" style="align-items:center;gap:12px;">
-          <button id="btn-resume" class="btn btn-green" style="width:100%;">▶ 繼續騎乘</button>
-          <button id="btn-restart" class="btn btn-blue" style="width:100%;">🔄 重新挑戰</button>
-          <button id="btn-quit" class="btn btn-red" style="width:100%;">🏠 返回主選單</button>
+        <div class="mk-pause-body">
+          <button id="btn-resume" class="mk-go-btn interactive" style="width:100%;justify-content:center;">
+            <span class="mk-go-ico">▶</span>
+            <span class="mk-go-label">繼續騎乘</span>
+          </button>
+          <button id="btn-restart" class="mk-tab-btn active interactive" style="width:100%;min-height:48px;font-size:16px;">🔄 重新挑戰</button>
+          <button id="btn-quit" class="mk-back-btn interactive" style="width:100%;min-height:48px;font-size:16px;">🏠 返回主選單</button>
         </div>
       </div>
     `;
@@ -2511,6 +3944,24 @@ export class GameUI {
     const speedStamp = result.topSpeedKmh >= 55 ? '⚡ 破風極速' : '🚴 穩健配速';
     const bikeLabel = result.bikeName ?? getBikeById(save.selectedBikeId).name;
     const wheelLabel = result.wheelName ?? getWheelById(save.selectedWheelId).name;
+    const sprintStripHtml = result.sprintSummary
+      ? `
+        <div class="rrc-sprint-strip">
+          <span>${result.sprintSummary.badgeTitle}｜${result.sprintSummary.timeSec.toFixed(2)}s（第 ${result.sprintSummary.rank} 名）</span>
+          <span>⚡ 極速 ${result.sprintSummary.peakSpeedKmh.toFixed(1)} km/h｜+🪙${result.sprintSummary.bonusCoins}</span>
+        </div>
+      `
+      : '';
+    const discoveredTotal = save.discoveredLandmarks?.length ?? 0;
+    const photoStripHtml =
+      typeof result.photoSpotsTotal === 'number' && result.photoSpotsTotal > 0
+        ? `
+          <div class="rrc-sprint-strip" style="background:linear-gradient(90deg,rgba(14,165,233,0.16),rgba(250,204,21,0.16));border-color:rgba(14,165,233,0.45);">
+            <span>📸 沿途景點打卡：${result.photoSpotsChecked ?? 0} / ${result.photoSpotsTotal} 處</span>
+            <span>🗺️ 台灣景點圖鑑累計 ${discoveredTotal} 處</span>
+          </div>
+        `
+        : '';
 
     return `
       <div class="race-result-card">
@@ -2545,6 +3996,8 @@ export class GameUI {
             <div class="rrc-gear-line">🚲 ${bikeLabel}｜⚙️ ${wheelLabel}</div>
           </div>
         </div>
+        ${sprintStripHtml}
+        ${photoStripHtml}
         <div class="rrc-stamps-row">
           <span class="rrc-stamp rrc-stamp-gold">${stampText}</span>
           <span class="rrc-stamp rrc-stamp-sky">${speedStamp}</span>
@@ -2554,27 +4007,46 @@ export class GameUI {
     `;
   }
 
+  public updateParadeProgress(pct: number): void {
+    const fill = this.root.querySelector<HTMLElement>('#parade-progress-fill');
+    if (fill) {
+      fill.style.width = `${Math.max(0, Math.min(100, pct * 100)).toFixed(1)}%`;
+    }
+  }
+
   private renderVictoryParade(result: RaceResult): void {
     const rankHeadline =
       result.rank === 1
-        ? '🥇 奪冠慶祝遊行！'
+        ? '🏆 冠軍凱旋慶祝遊行！'
         : result.rank <= 3
-          ? `🏅 第 ${result.rank} 名完賽遊行！`
+          ? `🏅 第 ${result.rank} 名榮耀遊行！`
           : '🎉 完賽慶祝遊行！';
+    const isCoarse = window.matchMedia?.('(pointer: coarse)').matches;
+    const hintText = isCoarse
+      ? '點擊「揮手致意」引發歡呼撒花・隨時可前往頒獎典禮'
+      : '← → 微調路線・W 揮手致意・Space / Enter 跳至頒獎典禮';
 
     this.root.innerHTML = `
       <div class="victory-overlay">
         <div class="victory-header">
           <h2>${rankHeadline} ${result.routeName}</h2>
-          <div class="parade-sub">鄉親夾道歡呼中・即將進入榮耀頒獎台！</div>
+          <div class="parade-sub">古樸城鎮廣場・熱情鄉親夾道歡迎與撒花中！</div>
+          <div class="parade-progress-track">
+            <div id="parade-progress-fill" class="parade-progress-fill"></div>
+          </div>
         </div>
 
         <div class="parade-footer interactive">
-          <button id="btn-to-podium" class="btn btn-primary">🏆 前往頒獎典禮 & 完賽成績卡！</button>
+          <div class="parade-btn-row">
+            <button id="btn-wave-parade" class="btn btn-green">👋 揮手致意！</button>
+            <button id="btn-to-podium" class="btn btn-primary">🏆 前往頒獎典禮</button>
+          </div>
+          <div class="parade-hint-pill">${hintText}</div>
         </div>
       </div>
     `;
 
+    this.root.querySelector('#btn-wave-parade')?.addEventListener('click', () => this.cb.onWaveParade());
     this.root.querySelector('#btn-to-podium')?.addEventListener('click', () => this.cb.onGoToPodium());
   }
 
